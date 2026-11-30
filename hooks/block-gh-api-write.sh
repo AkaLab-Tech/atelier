@@ -18,9 +18,10 @@
 # segment whose command word holds an expansion, sits behind an unknown wrapper,
 # or is an interpreter body that cannot be re-lexed (a leading `{`, `then`, `do`
 # and similar keyword is skipped when no `api` word is present); `-c`/eval bodies and `$(...)` substitutions are re-lexed (bounded
-# depth). Echo/printf, commit messages, searches, heredoc prose and the like
+# depth). Echo, commit messages, searches, heredoc prose and the like
 # are inert, unless that text is piped into an interpreter.
-# Inert is a closed rule: the command word counts only when nothing stands
+# Inert is a closed rule: `test`, `[` and `printf` are never inert in a segment
+# that names gh (the shell can evaluate their arguments); the command word counts only when nothing stands
 # before it (no assignment, no wrapper: the environment of a command can make it
 # run text), and only from a closed set of words. Some of those words are inert
 # with any arguments; the rest only when every option is in that word's
@@ -129,6 +130,10 @@ MSG
   exit 2
 }
 deny_unread() { deny "unreadable-shape" "$1" "The call cannot be shown to be read-only from the command text."; }
+deny_inert_opt() {
+  if [ "$INERT_OPT" -eq 2 ]; then deny_unread "a builtin whose arguments the shell can evaluate, in a segment that names gh"
+  else deny_unread "an option outside the read-only set of a command whose arguments name gh"; fi
+}
 deny_write() { deny "write" "$1" "It would change state on GitHub."; }
 
 # --- helpers ----------------------------------------------------------------
@@ -504,12 +509,15 @@ is_inert() {
     # text; any arguments are fine. Checked against both man pages. `command`
     # reaches here only as `command -v|-V` (resolve_cmd), and type / which only
     # look names up.
-    echo|cat|head|tail|wc|ls|cut|tr|uniq|tee|diff|jq|grep|true|false|:|test|'['|command|type|which) return 0 ;;
+    echo|cat|head|tail|wc|ls|cut|tr|uniq|tee|diff|jq|grep|true|false|:|command|type|which) return 0 ;;
+    # The shell builtins in this tier (echo, :, true, false, command -v|-V,
+    # type, which) were checked under bash and zsh and take every argument as
+    # data. The external programs receive their arguments through exec and are
+    # out of scope of that check. The builtins whose arguments the shell can
+    # evaluate (test, [ and printf) are never inert in a segment that names gh,
+    # whatever their arguments: INERT_OPT=2 marks that refusal.
+    test|'['|printf) INERT_OPT=2; return 1 ;;
     # Tier 2 (below): inert only when every option is in the word's closed set.
-    # printf takes no options: a leading -v assigns a shell variable.
-    printf)
-      case "${T[CI+1]:-}" in -|--|'') return 0 ;; -*) INERT_OPT=1; return 1 ;; esac
-      return 0 ;;
     rg)
       O_S0=" n i l w F s S v c H h I N q u U o x r "; O_S1=" e g t T A B C m f M j "
       O_L0=" --no-heading --heading --line-number --no-line-number --ignore-case --smart-case --case-sensitive --files-with-matches --files-without-match --word-regexp --fixed-strings --invert-match --count --with-filename --no-filename --hidden --no-ignore --follow --only-matching --line-regexp --quiet --files --json --column --vimgrep --stats "
@@ -788,7 +796,7 @@ analyze_segment() { # segment, flags, operator before it, depth
     # still refused when an api word is present.
     if [[ "$ltxt" =~ $RE_API ]] && [ "$CSTAT" = ok ] && [ "$CI" -ge 0 ] && [[ "$ltxt" == *gh* ]]; then
       lcase "${T[CI]##*/}"
-      is_inert "$LC" || [ "$INERT_OPT" -eq 0 ] || deny_unread "an option outside the read-only set of a command whose arguments name gh"
+      is_inert "$LC" || [ "$INERT_OPT" -eq 0 ] || deny_inert_opt
     fi
     sink_check "$prev"; return 0
   fi
@@ -838,7 +846,7 @@ analyze_segment() { # segment, flags, operator before it, depth
     fi
     return 0
   fi
-  [ "$INERT_OPT" -eq 0 ] || deny_unread "an option outside the read-only set of a command whose arguments name gh"
+  [ "$INERT_OPT" -eq 0 ] || deny_inert_opt
   [[ "$ltxt" =~ $RE_GHW ]] || { sink_check "$prev"; return 0; }
   deny_unread "gh is not in a command position the hook can read"
 }

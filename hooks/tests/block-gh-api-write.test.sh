@@ -26,7 +26,13 @@
 #      (assignment / env wrapper before an inert command naming gh, git grep
 #      pager option, literal-value assignment, printf -v, unknown git flag,
 #      rg / sort / less / sed outside the read-only set); K2 allows (commit
-#      text, git -C grep, rg read flags, less -R, printf, assignment + gh api)
+#      text, git -C grep, rg read flags, less -R, assignment + gh api)
+#   L  builtins whose arguments the shell can evaluate (#829): `test`, `[` and
+#      `printf` are never inert in a segment naming gh. L1 blocks (test / [
+#      operators and every printf form, evaluating or plain string
+#      conversions); L2 allows the data-only builtins; L3 is a hermetic
+#      witness under `zsh -f` and bash that the remaining inert builtin forms
+#      do not evaluate a marker, with positive controls (skips without zsh)
 #
 # The roadmap-tracking-flow skill (claude-roadmap-tools plugin) ships outside
 # this repo and describes its board writes as role-level steps
@@ -628,7 +634,7 @@ group "E2: inert text that merely names gh api"
 # =============================================================================
 allow "echo with a write shape"          'echo "gh api -X POST repos/o/r/issues"'
 allow "echo unquoted"                    'echo gh api -X POST repos/o/r/issues'
-allow "printf"                           "printf '%s\\n' 'gh api repos/o/r/issues -f t=x'"
+block "printf (never inert in a segment naming gh, #829)" "printf '%s\\n' 'gh api repos/o/r/issues -f t=x'"
 allow "git commit -m"                    'git commit -m "docs: explain gh api -X POST handling"'
 allow "git commit -m multi-line"         $'git commit -m "fix: x\n\nblocks gh api -f calls"'
 allow "git commit -F - heredoc"          $'git commit -F - <<EOF\nfix: gh api -X POST note\nEOF'
@@ -1248,9 +1254,9 @@ allow "less -R on a file naming gh" \
   'less -R docs/gh-api-notes.md'
 allow "less -N on a file" \
   'less -N hooks/block-gh-api-write.sh'
-allow "printf without options naming gh api" \
+block "printf without options naming gh api (never inert, #829)" \
   'printf "%s\n" "gh api repos/o/r/issues -X POST"'
-allow "printf plain text naming gh api" \
+block "printf plain text naming gh api (never inert, #829)" \
   'printf "run gh api to read\n"'
 allow "echo naming gh api" \
   'echo "gh api repos/o/r/issues -X POST"'
@@ -1274,6 +1280,356 @@ allow "env wrapper with two assignments before a gh api read" \
   'env X=1 Y=2 gh api user'
 allow "gh api read piped into jq" \
   'gh api repos/o/r/issues | jq ".[0]"'
+
+# =============================================================================
+group "L1: builtins whose arguments the shell can evaluate, in a segment naming gh (block)"
+# =============================================================================
+# zsh evaluates part of the arguments of some builtins (an operand of the
+# variable-set and terminal-fd test operators; the numeric printf conversions
+# and `*` / positional forms) as an expression that can run a command
+# substitution. The marker text below is data to the hook; L3 shows the
+# remaining inert forms do not evaluate it.
+SUB='x[$(echo hi)]'
+for neg in "" "! "; do
+  for op in -v -t; do
+    block "test ${neg}${op} with gh text"  "test ${neg}${op} '$SUB' '$W'"
+    block "[ ${neg}${op} ] with gh text"   "[ ${neg}${op} '$SUB' '$W' ]"
+    block "test ${neg}${op} naming gh api" "test ${neg}${op} 'gh api x'"
+    block "[ ${neg}${op} ] naming gh api"  "[ ${neg}${op} 'gh api x' ]"
+  done
+done
+block "test -v after a separator"          "cd x && test -v '$SUB' 'gh api x'"
+block "test with a plain operator naming gh" "test -f 'gh api x'"
+block "[ with a plain operator naming gh"    "[ -f 'gh api x' ]"
+for conv in d i o u x X f F e E g G a A; do
+  block "printf %$conv naming gh"            "printf '%$conv' '$SUB' '$W'"
+  block "printf %5$conv naming gh"           "printf '%5.2$conv\\n' '$SUB' 'gh api x'"
+done
+block "printf star width"                    "printf '%*s' '$SUB' 'gh api x'"
+block "printf star precision"                "printf '%.*s' '$SUB' 'gh api x'"
+block "printf positional reference"          "printf '%1\$s' '$SUB' 'gh api x'"
+block "printf positional numeric"            "printf '%1\$d' '$SUB' 'gh api x'"
+block "printf %n"                            "printf '%n' 'gh api x'"
+block "printf trailing percent"              "printf 'gh api %' x"
+block "printf format with an expansion"      'printf "$(date)%s" "gh api x"'
+block "printf format held in a variable"     'printf "$F" "gh api x"'
+block "printf -- then a numeric conversion"  "printf -- '%d' '$SUB' 'gh api x'"
+block "printf -- then a star width"          "printf -- '%*s' 1 'gh api x'"
+block "printf numeric escape, octal"         "printf '\\101%s' 'gh api x'"
+block "printf numeric escape, hex"           "printf '\\x41%s' 'gh api x'"
+block "printf numeric escape, unicode"       "printf '\\u0041%s' 'gh api x'"
+block "printf numeric escape, long unicode"  "printf '\\U00000041%s' 'gh api x'"
+block "printf escape outside the closed set" "printf '\\e%s' 'gh api x'"
+block "printf trailing backslash"            "printf 'gh api \\'"
+block "test -v, gh text attached inside one word" "test -v 'a[\$(xgh api x)]'"
+block "[ -t ], gh text attached inside one word"  "[ -t 'xgh api' ]"
+block "printf %d, gh text attached inside one word" "printf '%d' 'a[\$(xgh api x)]'"
+block "printf -v still refused"              "printf -v x '%s' 'gh api x'"
+block "printf with a format naming gh api and a numeric conversion" \
+  "printf 'gh api %d' x"
+# A redirection word before the option, `--` or format must not hide them.
+block "printf >out before a numeric format"       "printf >/dev/null '%d' '$SUB' 'gh api x'"
+block "printf > out (separate target) then %d"    "printf > /dev/null '%d' '$SUB' 'gh api x'"
+block "printf 2>err before a numeric format"      "printf 2>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf 2> err (separate target) then %d"   "printf 2> /dev/null '%d' '$SUB' 'gh api x'"
+block "printf >out before a star width"           "printf >/dev/null '%*s' 1 'gh api x'"
+block "printf >out before an escape"              "printf >/dev/null '\\101%s' 'gh api x'"
+block "printf -- then >out then %d"               "printf -- >/dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then > out then %d"              "printf -- > /dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then 2>err then %d"              "printf -- 2>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf >out before --, then %d"            "printf >/dev/null -- '%d' '$SUB' 'gh api x'"
+block "printf 2> err before --, then %d"          "printf 2> /dev/null -- '%d' '$SUB' 'gh api x'"
+block "printf >out before -v"                     "printf >/dev/null -v x '%s' 'gh api x'"
+block "printf > out before -v"                    "printf > /dev/null -v x '%s' 'gh api x'"
+block "printf 2>err before -v"                    "printf 2>/dev/null -v x '%s' 'gh api x'"
+# The api-word path (gh text inside an attached word, no standalone gh word).
+block "printf >out %d, gh text attached (api-word path)" \
+  "printf >/dev/null '%d' 'a[\$(xgh api x)]'"
+# A named-fd or combined-stream redirection word is not the format: the shell
+# takes it as a redirection, so the real (evaluating) format must not go
+# unchecked (#829, review cycle 3).
+block "printf {fd}>out attached, then %d (gh api)"   "printf {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}>out attached, then %d (gh pr)"    "printf {fd}>/dev/null '%d' '$SUB' 'gh pr list'"
+block "printf {fd}> out split, then %d (gh api)"     "printf {fd}> /dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}> out split, then %d (gh pr)"      "printf {fd}> /dev/null '%d' '$SUB' 'gh pr list'"
+block "printf {fd}<>out read-write, then %d"         "printf {fd}<>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}<in named-fd read, then %d"        "printf {fd}</dev/null '%d' '$SUB' 'gh pr list'"
+block "printf {fd}>>out append, then %d"             "printf {fd}>>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then {fd}>out then %d"              "printf -- {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then {fd}> out then %d (gh pr)"     "printf -- {fd}> /dev/null '%d' '$SUB' 'gh pr list'"
+block "printf 2>err then {fd}>out then %d"           "printf 2>/dev/null {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf 2> err then {fd}>out then %d (gh pr)"  "printf 2> /dev/null {fd}>/dev/null '%d' '$SUB' 'gh pr list'"
+block "printf >out then -- then {fd}>out then %d"    "printf >/dev/null -- {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}>out before -v"                    "printf {fd}>/dev/null -v x '%s' 'gh api x'"
+block "printf -v then {fd}>out word, then %d"        "printf -v x {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf &>out, then %d (gh api)"               "printf &>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf &>out, then %d (gh pr)"                "printf &>/dev/null '%d' '$SUB' 'gh pr list'"
+block "printf &>>out, then %d (gh api)"              "printf &>>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf &>> out split, then %d (gh pr)"        "printf &>> /dev/null '%d' '$SUB' 'gh pr list'"
+block "printf -- then &>out then %d"                 "printf -- &>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}>out then star width"              "printf {fd}>/dev/null '%*s' 1 'gh api x'"
+block "printf {fd}>out then escape"                  "printf {fd}>/dev/null '\\101%s' 'gh api x'"
+# The api-word path (gh text inside an attached word, no standalone gh word).
+block "printf {fd}>out %d, gh text attached (api-word path)" \
+  "printf {fd}>/dev/null '%d' 'a[\$(xgh api x)]'"
+
+# Fail-closed rule (#829, review cycle 4): before the format, the printf branch
+# accepts only an optional-fd `>`, `>>` or `<` with a plain literal target
+# ([A-Za-z0-9_./-]+, no expansion), attached or detached, plus one `--`. Any
+# other redirection-like word, a bare trailing operator, or a target outside
+# that set is refused. The zsh clobber-override operators take a detached
+# target, which would otherwise be checked as the format.
+for tgt in "/dev/null" "out.txt"; do
+  block "printf >| detached, then %d ($tgt)"        "printf >| $tgt '%d' '$SUB' 'gh api x'"
+  block "printf >| detached, then %d (gh pr)"       "printf >| $tgt '%d' '$SUB' 'gh pr list'"
+  block "printf >>| detached, then %d ($tgt)"       "printf >>| $tgt '%d' '$SUB' 'gh api x'"
+  block "printf 2>| detached, then %d ($tgt)"       "printf 2>| $tgt '%d' '$SUB' 'gh api x'"
+  block "printf 2>>| detached, then %d ($tgt)"      "printf 2>>| $tgt '%d' '$SUB' 'gh api x'"
+  block "printf >! detached, then %d ($tgt)"        "printf >! $tgt '%d' '$SUB' 'gh api x'"
+  block "printf >>! detached, then %d ($tgt)"       "printf >>! $tgt '%d' '$SUB' 'gh api x'"
+  block "printf 2>! detached, then %d ($tgt)"       "printf 2>! $tgt '%d' '$SUB' 'gh api x'"
+  block "printf -- then >| detached, then %d"       "printf -- >| $tgt '%d' '$SUB' 'gh api x'"
+  block "printf >| detached, then -- then %d"       "printf >| $tgt -- '%d' '$SUB' 'gh api x'"
+  block "printf -- then 2>>| detached, then %d"     "printf -- 2>>| $tgt '%d' '$SUB' 'gh api x'"
+  block "printf 2>! detached, then -- then %d"      "printf 2>! $tgt -- '%d' '$SUB' 'gh api x'"
+done
+block "printf >|out attached, then %d"              "printf >|/dev/null '%d' '$SUB' 'gh api x'"
+block "printf >| out, then %s then gh text"         "printf >| /dev/null '%s' 'gh api x'"
+# fd duplication / close forms
+block "printf >&2 then %d"                          "printf >&2 '%d' '$SUB' 'gh api x'"
+block "printf 2>&1 then %d"                         "printf 2>&1 '%d' '$SUB' 'gh api x'"
+block "printf >&- then %d"                          "printf >&- '%d' '$SUB' 'gh api x'"
+block "printf 2>&- then %d"                         "printf 2>&- '%d' '$SUB' 'gh api x'"
+block "printf <&0 then %d"                          "printf <&0 '%d' '$SUB' 'gh api x'"
+block "printf 0<&- then %d"                         "printf 0<&- '%d' '$SUB' 'gh api x'"
+block "printf >& file then %d"                      "printf >& /dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then 2>&1 then %d"                 "printf -- 2>&1 '%d' '$SUB' 'gh api x'"
+block "printf >&2 then %s (gh pr)"                  "printf >&2 '%s' 'gh pr list'"
+# here-string / here-doc / process substitution
+block "printf <<< then %d"                          "printf <<< word '%d' '$SUB' 'gh api x'"
+block "printf <<<word attached then %d"            "printf <<<word '%d' '$SUB' 'gh api x'"
+block "printf << EOF then %d"                       "printf << EOF '%d' '$SUB' 'gh api x'"
+block "printf <<EOF attached then %d"               "printf <<EOF '%d' '$SUB' 'gh api x'"
+block "printf <<- EOF then %d"                      "printf <<- EOF '%d' '$SUB' 'gh api x'"
+block "printf <(cmd) then %d"                       "printf <(true) '%d' '$SUB' 'gh api x'"
+block "printf >(cmd) then %d"                       "printf >(true) '%d' '$SUB' 'gh api x'"
+block "printf -- then <(cmd) then %d"               "printf -- <(true) '%d' '$SUB' 'gh api x'"
+block "printf < <(cmd) then %d"                     "printf < <(true) '%d' '$SUB' 'gh api x'"
+block "printf <>file read-write then %d"            "printf <>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf 3<> file then %d"                     "printf 3<> /dev/null '%d' '$SUB' 'gh api x'"
+# pipe / ampersand operator words before the format
+block "printf &> detached target then %d"           "printf &> /dev/null '%d' '$SUB' 'gh api x'"
+# target with an expansion or glob
+block "printf > \$VAR target then %d"               "printf >\$OUT '%d' '$SUB' 'gh api x'"
+block "printf > \$VAR detached target then %d"      "printf > \$OUT '%d' '$SUB' 'gh api x'"
+block "printf > \${VAR} target then %d"             "printf >\${OUT} '%d' '$SUB' 'gh api x'"
+block "printf > \$(cmd) target then %d"             "printf >\$(true) '%d' '$SUB' 'gh api x'"
+block "printf > backtick target then %d"            "printf >\`true\` '%d' '$SUB' 'gh api x'"
+block "printf > tilde target then %d"               "printf > ~/x '%d' '$SUB' 'gh api x'"
+block "printf > glob * target then %d"              "printf > /tmp/*.log '%d' '$SUB' 'gh api x'"
+block "printf > glob ? target then %d"              "printf >/tmp/a?b '%d' '$SUB' 'gh api x'"
+block "printf > glob [] target then %d"             "printf > /tmp/a[0-9] '%d' '$SUB' 'gh api x'"
+block "printf > brace target then %d"               "printf > /tmp/{a,b} '%d' '$SUB' 'gh api x'"
+block "printf 2>> \$VAR target then %d"             "printf 2>>\$OUT '%d' '$SUB' 'gh api x'"
+block "printf < \$VAR target then %d"               "printf < \$IN '%d' '$SUB' 'gh api x'"
+block "printf > expansion target then string fmt"   "printf >\$OUT '%s' 'gh api x'"
+# bare trailing operator (no target)
+block "printf -- then > bare, then gh text"         "printf -- > 'gh api x'"
+block "printf >| bare, then gh text"                "printf >| 'gh api x'"
+block "printf >> bare then gh text"                 "printf >> 'gh api x'"
+block "printf 2> bare then gh text"                 "printf 2> 'gh api x'"
+block "printf < bare then gh text"                  "printf < 'gh api x'"
+# A format that starts with an operator character cannot be told from a
+# redirection (the lexer drops quotes), so it is refused by design.
+block "printf format word starting with < (refused by design)" "printf '<%s>\\n' 'gh api x'"
+block "printf format word starting with > (refused by design)" "printf '>%s' 'gh api x'"
+
+# =============================================================================
+group "L1: plain string-conversion printf forms naming gh (block, never inert)"
+# =============================================================================
+for conv in s b q c; do
+  block "printf %$conv with gh text"          "printf '%$conv' 'gh api repos/o/r/issues -X POST'"
+done
+block "printf %s with flags and literal width"  "printf '%-10s|%+5s|% 5s|%#5s|%05s' 'gh api x' a b c d"
+block "printf %s with literal precision"        "printf '%.3s %8.3s' 'gh api x' y"
+block "printf %% literal"                       "printf '100%%\\n %s' 'gh api x'"
+block "printf -- with a string format"          "printf -- '%s\\n' 'gh api x'"
+block "printf with no conversion"               "printf 'run gh api to read'"
+block "printf >out then a string format"        "printf >/dev/null '%s\\n' 'gh api x'"
+block "printf > out then a string format"       "printf > /dev/null '%s\\n' 'gh api x'"
+block "printf 2>err then a string format"       "printf 2>/dev/null '%s\\n' 'gh api x'"
+block "printf 2> err then a string format"      "printf 2> /dev/null '%s\\n' 'gh api x'"
+block "printf >out then -- then a string format" "printf >/dev/null -- '%s\\n' 'gh api x'"
+block "printf -- then >out then a string format" "printf -- >/dev/null '%s\\n' 'gh api x'"
+block "printf -- then 2> err then a string format" "printf -- 2> /dev/null '%s\\n' 'gh api x'"
+block "printf 2>err then a string format (gh pr)" "printf 2>/dev/null '%s\\n' 'gh pr list'"
+block "printf format word containing > (string only)" "printf 'a>b %s' 'gh api x'"
+block "printf format word containing < and > not at the start (string only)" "printf 'a<%s>\\n' 'gh api x'"
+block "printf > literal target, attached"       "printf >/tmp/x '%s\\n' 'gh api x'"
+block "printf > literal target, detached"       "printf > /tmp/x '%s\\n' 'gh api x'"
+block "printf >> literal target, attached"      "printf >>/tmp/x '%s\\n' 'gh api x'"
+block "printf >> literal target, detached"      "printf >> /tmp/x '%s\\n' 'gh api x'"
+block "printf < literal target, attached"       "printf </dev/null '%s\\n' 'gh api x'"
+block "printf < literal target, detached"       "printf < /dev/null '%s\\n' 'gh api x'"
+block "printf 2>> literal target, attached"     "printf 2>>/tmp/x '%s\\n' 'gh api x'"
+block "printf 2>> literal target, detached"     "printf 2>> /tmp/x '%s\\n' 'gh api x'"
+block "printf 1> literal target, detached"      "printf 1> out.txt '%s\\n' 'gh api x'"
+block "printf 0< literal target, attached"      "printf 0<in.txt '%s\\n' 'gh api x'"
+block "printf >out, -- after, string format"    "printf >/tmp/x -- '%s\\n' 'gh api x'"
+block "printf > out, -- after, string format"   "printf > /tmp/x -- '%s\\n' 'gh api x'"
+block "printf -- before > out, string format"   "printf -- > /tmp/x '%s\\n' 'gh api x'"
+block "printf 2>> out, -- after (gh pr)"        "printf 2>> /tmp/x -- '%s\\n' 'gh pr list'"
+block "printf format starting with a brace (string only)" "printf '{%s}' 'gh api x'"
+block "printf format with & before > (string only)" "printf 'a&>b %s' 'gh api x'"
+for esc in n t '\' '"' a b f r v; do
+  block "printf escape \\$esc"                  "printf 'gh api\\${esc}%s' x"
+done
+block "printf escape single quote"              "printf \"gh api\\'%s\" x"
+# Shapes that name gh through the segment text, an option other than -v, a
+# wrapper word, the api-word path, or a separator next to another command.
+block "printf -v naming gh api, string format"  "printf -v x '%s' 'gh api x'"
+block "printf -v naming gh pr"                  "printf -v x '%s' 'gh pr list'"
+block "printf -- -v naming gh"                  "printf -- -v 'gh api x'"
+block "printf with an unknown option naming gh" "printf -z '%s' 'gh pr list'"
+block "printf -x then a string format (gh api)" "printf -x '%s' 'gh api x'"
+block "printf naming gh pr (no api word)"       "printf '%s\\n' 'gh pr list'"
+block "printf naming gh, bare"                  "printf gh"
+block "printf naming gh after a separator"      "cd x && printf '%s\\n' 'gh pr list'"
+block "printf naming gh before a separator"     "printf '%s\\n' 'gh pr list'; echo done"
+block "printf naming gh after a pipe"           "echo a | printf '%s\\n' 'gh pr list'"
+block "printf naming gh in a brace group"       "{ printf '%s\\n' 'gh pr list'; }"
+block "printf naming gh in an if body"          "if true; then printf '%s\\n' 'gh pr list'; fi"
+block "printf, gh as a later segment word (api)" "printf '%s\\n' x; printf '%s\\n' 'gh api user'"
+block "printf api word path, plain string"      "printf '%s\\n' 'gh api user'"
+block "printf api word path, no format"         "printf 'gh api user'"
+block "printf api word path with -X GET text"   "printf '%s' 'gh api -X GET user'"
+block "printf api word, gh path-qualified"      "printf '%s\\n' '/usr/bin/gh api user'"
+block "command printf naming gh"                "command printf '%s\\n' 'gh pr list'"
+block "command printf naming gh api"            "command printf '%s\\n' 'gh api user'"
+block "builtin printf naming gh"                "builtin printf '%s\\n' 'gh pr list'"
+block "builtin printf naming gh api"            "builtin printf '%s\\n' 'gh api user'"
+block "command -- printf naming gh"             "command -- printf '%s\\n' 'gh pr list'"
+block "path-qualified printf naming gh" "/usr/bin/printf '%s\\n' 'gh pr list'"
+block "printf with env prefix naming gh"        "FOO=1 printf '%s\\n' 'gh pr list'"
+block "env printf naming gh"                    "env printf '%s\\n' 'gh pr list'"
+block "test naming gh pr (no api word)"         "test -n 'gh pr list'"
+block "[ naming gh pr (no api word)"            "[ -n 'gh pr list' ]"
+block "test naming gh api, string op"           "test 'gh api x' = y"
+block "[ naming gh api, string op"              "[ 'gh api x' = y ]"
+block "command test naming gh"                  "command test -n 'gh pr list'"
+block "builtin test naming gh"                  "builtin test -n 'gh pr list'"
+block "builtin [ naming gh"                     "builtin [ -n 'gh pr list' ]"
+
+# =============================================================================
+group "L2: inert builtin forms naming gh (allow)"
+# =============================================================================
+allow "echo with gh text"                       "echo 'gh api repos/o/r/issues -X POST'"
+allow ": with gh text"                           ": 'gh api repos/o/r/issues -X POST'"
+allow "true with gh text"                       "true 'gh api repos/o/r/issues -X POST'"
+allow "false with gh text"                      "false 'gh api repos/o/r/issues -X POST'"
+allow "command -v with gh text"                 "command -v gh"
+allow "command -V with gh text"                 "command -V gh"
+allow "type with gh text"                       "type gh"
+allow "which with gh text"                      "which gh"
+allow "[ -f x ] && gh pr list"                  '[ -f x ] && gh pr list'
+allow "test -f x && gh pr list"                 'test -f x && gh pr list'
+allow "[[ ]] and gh api read"                   '[[ -n x ]] && gh api user'
+# A printf whose own segment does not name gh stays inert; the refusal is
+# per segment, so a separate gh segment next to it is judged on its own.
+allow "printf (no gh) ; gh pr list"             "printf '%s\\n' hello; gh pr list"
+allow "printf (no gh) && gh pr list"            "printf '%s\\n' hello && gh pr list"
+allow "printf (no gh) then newline gh pr list"  $'printf \'%s\\n\' hello\ngh pr list'
+allow "printf (no gh) ; gh api read"            "printf '%s\\n' hello; gh api user"
+allow "printf (no gh) alone"                    "printf '%s\\n' hello"
+allow "printf -v (no gh) alone"                 "printf -v x '%s' hello"
+allow "printf (no gh) || gh pr list"            "printf '%s\\n' hello || gh pr list"
+allow "printf (no gh) piped to wc"              "printf '%s\\n' hello | wc -l"
+
+# =============================================================================
+group "L3: remaining inert builtin forms do not evaluate a marker (zsh -f and bash)"
+# =============================================================================
+if ! command -v zsh >/dev/null 2>&1; then
+  echo "  SKIP: zsh is not on PATH; L3 needs it"
+else
+  # Every run defines the array the marker's subscript refers to (the
+  # expression is only evaluated when it exists) and gets a fresh marker path
+  # under $TMP, so no marker is ever removed.
+  L3_N=0
+  l3_run() { # <shell> <form template with @A@>; sets L3_MARK, L3_HIT=0|1
+    L3_N=$((L3_N + 1))
+    L3_MARK="$TMP/l3-marker-$L3_N"
+    local arg form
+    arg='x[$(: >'"$L3_MARK"')]'
+    form="${2//@A@/$arg}"
+    if [ "$1" = zsh ]; then
+      zsh -f -c "typeset -a x; x=(a b c); $form" >/dev/null 2>&1 </dev/null
+    else
+      "$REAL_BASH" -c "x=(a b c); $form" >/dev/null 2>&1 </dev/null
+    fi
+    if [ -e "$L3_MARK" ]; then L3_HIT=1; else L3_HIT=0; fi
+  }
+  L3_FORMS=(
+    "echo '@A@'"
+    ": '@A@'"
+    "true '@A@'"
+    "false '@A@'"
+    "command -v '@A@'"
+    "command -V '@A@'"
+    "type '@A@'"
+    "which '@A@'"
+  )
+  for shname in zsh bash; do
+    for form in "${L3_FORMS[@]}"; do
+      count_case
+      l3_run "$shname" "$form"
+      if [ "$L3_HIT" = 1 ]; then
+        fail "$shname evaluated the marker: $form"
+      else
+        pass "$shname: marker not evaluated: $form"
+      fi
+    done
+  done
+
+  # Positive controls: with the same setup, one known-evaluating form per L1
+  # class must write the marker under zsh, so a green L3 cannot be an artifact
+  # of the setup. Bash results are asserted as observed: its printf never
+  # evaluates a subscript; `test -v` / `-t` depend on the bash version, so
+  # that class is not asserted for bash.
+  L3_CTRL=(
+    "test/[ -v and -t|test -v '@A@'"
+    "test/[ -v and -t|[ -t '@A@' ]"
+    "printf numeric conversion|printf '%d' '@A@'"
+    "printf numeric conversion|printf '%x' '@A@'"
+    "printf star width or precision|printf '%*s' '@A@' y"
+    "printf star width or precision|printf '%.*s' '@A@' y"
+    "printf positional numeric|printf '%1\$d' '@A@'"
+    "printf named-fd redirection before an evaluating format|printf {fd}>/dev/null '%d' '@A@'"
+    "printf clobber-override detached target before an evaluating format|printf >| /dev/null '%d' '@A@'"
+    "printf clobber-override append detached target before an evaluating format|printf >>| /dev/null '%d' '@A@'"
+    "printf clobber-override fd-prefixed detached target before an evaluating format|printf 2>| /dev/null '%d' '@A@'"
+  )
+  for ctrl in "${L3_CTRL[@]}"; do
+    cls="${ctrl%%|*}"; form="${ctrl#*|}"
+    count_case
+    l3_run zsh "$form"
+    if [ "$L3_HIT" = 1 ]; then
+      pass "zsh positive control writes the marker ($cls): $form"
+    else
+      fail "zsh positive control did not write the marker ($cls): $form"
+    fi
+    case "$cls" in
+      "printf "*)
+        count_case
+        l3_run bash "$form"
+        if [ "$L3_HIT" = 0 ]; then
+          pass "bash positive control, observed no marker ($cls): $form"
+        else
+          fail "bash wrote the marker ($cls): $form"
+        fi
+        ;;
+    esac
+  done
+fi
 
 # =============================================================================
 echo
