@@ -20,6 +20,14 @@
 #   own foreground call, each printed ALL PASS, each reported the same
 #   "discovered: T", and their "files:" counts sum to T. A shard with no result
 #   (backgrounded, denied, killed) means the gate has no result, never green.
+# Failure keep: on any failure each failing file's output is copied to
+#   ${ATELIER_TEST_KEEP_DIR:-${TMPDIR:-/tmp}/atelier-test-failures}/<UTC-timestamp>-<pid>[-shard-K-of-N]/<name>.out
+#   together with a context.txt (jobs, shard, discovered, uptime, per-file
+#   durations). After the FAILED: line the run prints "kept: <path>" and up to 20
+#   FAIL lines per failing file. A green run creates nothing.
+# Wall budget: when the wall time exceeds ATELIER_TEST_WALL_BUDGET seconds
+#   (default 120) one "WARN: wall Ns over the 120 s shard budget" line is printed
+#   after the summary line, and only then. It never changes the exit code.
 
 set -uo pipefail
 
@@ -29,7 +37,7 @@ SERIAL_ONLY=(
 )
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage() { sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 usage_error() { echo "run-all: $1" >&2; usage >&2; exit 2; }
 
 jobs_n="${ATELIER_TEST_JOBS:-}"
@@ -147,7 +155,7 @@ run_batch "$jobs_n" ${par[@]+"${par[@]}"}
 run_batch 1 ${ser[@]+"${ser[@]}"}
 wall=$(( $(date +%s) - wall_start ))
 
-fails=0; failed=(); rows=""
+fails=0; failed=(); failed_idx=(); rows=""
 for i in "${!tests[@]}"; do
   name="$(basename "${tests[$i]}")"
   printf '=== %s ===\n' "$name"
@@ -155,7 +163,7 @@ for i in "${!tests[@]}"; do
   read -r rc dur <"$OUT/$i.res"
   if [ "$rc" != 0 ]; then
     echo "::error file=${tests[$i]}::regression failed"
-    fails=$((fails + 1)); failed+=("$name")
+    fails=$((fails + 1)); failed+=("$name"); failed_idx+=("$i")
   fi
   rows="${rows}${dur} ${rc} ${name}"$'\n'
 done
@@ -168,8 +176,34 @@ if [ "$full" = 1 ]; then printf '%s\n' "$sorted"; else printf '%s\n' "$sorted" |
 sum=0; while read -r dur _; do sum=$((sum + dur)); done <<<"$(printf '%s' "$rows")"
 echo
 echo "files: ${#tests[@]}  passed: $(( ${#tests[@]} - fails ))  failed: $fails  jobs: $jobs_n  wall: ${wall}s  sum-of-files: ${sum}s${shard_n:+  shard: $shard_k/$shard_n discovered: $discovered}"
+wall_budget="${ATELIER_TEST_WALL_BUDGET:-120}"
+case "$wall_budget" in ''|*[!0-9]*) wall_budget=120 ;; esac
+if [ "$wall" -gt "$wall_budget" ]; then
+  echo "WARN: wall ${wall}s over the ${wall_budget} s shard budget"
+fi
 if [ "$fails" -gt 0 ]; then
   printf 'FAILED: %s\n' "${failed[*]}"
+  keep="${ATELIER_TEST_KEEP_DIR:-${TMPDIR:-/tmp}/atelier-test-failures}"
+  keep="${keep%/}/$(date -u +%Y%m%dT%H%M%SZ)-$$${shard_n:+-shard-$shard_k-of-$shard_n}"
+  if mkdir -p "$keep" 2>/dev/null; then
+    for i in "${failed_idx[@]}"; do cp "$OUT/$i.out" "$keep/$(basename "${tests[$i]}").out" 2>/dev/null; done
+    {
+      echo "jobs: $jobs_n"
+      echo "shard: ${shard:-none}"
+      echo "discovered: $discovered"
+      echo "wall: ${wall}s"
+      echo "uptime: $(uptime)"
+      echo "durations (slowest first):"
+      printf '%s\n' "$sorted" | while read -r dur rc name; do printf '  %ss  rc=%s  %s\n' "$dur" "$rc" "$name"; done
+    } >"$keep/context.txt"
+    printf 'kept: %s\n' "$keep"
+  else
+    echo "kept: (could not create $keep)"
+  fi
+  for i in "${failed_idx[@]}"; do
+    printf '%s:\n' "$(basename "${tests[$i]}")"
+    grep -a 'FAIL' "$OUT/$i.out" | head -n 20 | cut -c1-300 | sed 's/^/  /'
+  done
   exit 1
 fi
 echo "ALL PASS"

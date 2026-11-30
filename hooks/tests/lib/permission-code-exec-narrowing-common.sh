@@ -1,4 +1,14 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# Body of the permission-code-exec-narrowing test, split in #834 into four parts
+# (hooks/tests/permission-code-exec-narrowing-{a,b,c,d}.test.sh) so no file
+# dominates a shard. Sourced by the parts, never run on its own, and deliberately
+# not named *.test.sh so run-all.sh and CI never discover it. Every part builds the
+# same sandbox; each runs its own groups of cases: a = static matrix, H0 and the
+# allowed shape / effective config; b = anything off the shape is blocked,
+# container-creating subcommands, expansion probes; c = text that only mentions
+# compose through the time budget and absent docker / jq; d = linked worktrees,
+# config fields and the decision log.
 #
 # Regression test for #811 — code-execution and container allow rules are
 # narrowed, and a PreToolUse hook checks compose configs at run time.
@@ -23,13 +33,17 @@
 #
 # Hermetic: mktemp sandbox, fake HOME, stub docker, no network.
 #
-# Run:  hooks/tests/permission-code-exec-narrowing.test.sh
+# Run:  hooks/tests/permission-code-exec-narrowing-{a,b,c,d}.test.sh
 # Exit: 0 = all assertions passed, 1 = at least one failed.
 
 # shellcheck disable=SC2015,SC2016,SC2181
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+
+# part_on <a|b|c|d>: whether the case groups run. The parts set PART and source
+# this file; with PART unset every group runs, which is the original whole-file test.
+part_on() { [ "${PART:-all}" = all ] || [ "$PART" = "$1" ]; }
 HOOK="$REPO_ROOT/hooks/block-compose-escape.sh"
 PD="$REPO_ROOT/scripts/atelier-permission-diff"
 TEMPLATE="$REPO_ROOT/templates/settings.template.json"
@@ -49,6 +63,7 @@ echo "permission code-exec narrowing (#811)"
 # ---------------------------------------------------------------------------
 # T. Static matrix
 # ---------------------------------------------------------------------------
+if part_on a; then
 echo "-- template"
 
 jq empty "$TEMPLATE" 2>/dev/null && pass "T0 template parses (jq empty)" || fail "T0 template is not valid JSON"
@@ -258,6 +273,8 @@ else
   fail "H0 hooks.json does not register block-compose-escape exactly once for Bash"
 fi
 
+fi
+
 # Sanitized PATH: only the tools the hook needs, plus a stub docker.
 SBX="$TMP/sbx"; SBX_NODOCKER="$TMP/sbx-nodocker"; SBX_NOJQ="$TMP/sbx-nojq"; mkdir -p "$SBX" "$SBX_NODOCKER" "$SBX_NOJQ"
 for t in bash sh jq git env cat dirname basename sleep kill mktemp rm date awk sed tr head tail sort uniq grep cut wc mkdir ls readlink uname id printf expr; do
@@ -356,6 +373,7 @@ expect_shape() { # label command [cwd]
 UP="docker compose -p demo --file $WT/docker-compose.yml up -d --wait"
 CPB="docker compose -p demo --file $WT/docker-compose.yml"
 
+if part_on a; then
 # --- the allowed shape on a compliant fixture ---
 mkcfg '.'
 expect_allow "H1 exact shape on a compliant fixture" "$UP"
@@ -438,6 +456,9 @@ expect_allow "H2 build context inside the worktree is allowed" "$UP"
 mkcfg '.services.web.privileged = true'
 expect_block "H2 the cd form checks the config too" privileged "cd $WT && $UP"
 
+fi
+
+if part_on b; then
 # --- anything that is not exactly the shape is blocked ---
 mkcfg '.'
 # wrappers in front (including those whose option takes a value)
@@ -641,6 +662,9 @@ expect_shape "H6 quoted compose word" "docker 'compose' up"
 expect_shape "H6 bare docker compose up" 'docker compose up'
 expect_shape "H6 docker compose up -d" 'docker compose up -d'
 
+fi
+
+if part_on c; then
 # --- text that only mentions compose, and read-only subcommands ---
 mkcfg '.services.web.privileged = true'
 expect_allow "H7 echo that names a compose command" "echo \"docker compose -p demo --file $WT/docker-compose.yml up -d\""
@@ -819,6 +843,9 @@ HOOK_PATH="$SBX_NODOCKER" expect_allow "H11 docker absent from PATH: exits 0 for
 HOOK_PATH="$SBX_NOJQ" expect_allow "H11 jq absent from PATH: exits 0" "$UP"
 HOOK_PATH="$SBX_NOJQ" expect_allow "H11 jq absent from PATH: exits 0 for an off-shape command" "$CPB run web"
 
+fi
+
+if part_on d; then
 # --- linked worktrees: boundary and directory tracking ---
 # A temp main checkout with two linked worktrees. The stub prints
 # <cwd>/.stub-cfg.json when present (so the directory the config is resolved
@@ -1021,6 +1048,7 @@ if [ "$HOOK_RC" -eq 2 ] && jq -e -s 'map(select(.hook == "block-compose-escape" 
   pass "H12 a shape block is recorded in hook-decisions.jsonl"
 else
   fail "H12 no shape block record in the decision log ($(cat "$WT/.task-log/hook-decisions.jsonl" 2>/dev/null | head -1))"
+fi
 fi
 
 echo ""

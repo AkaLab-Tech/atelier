@@ -1,4 +1,10 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# Body of the block-gh-api-write test, split in #834 into two parts
+# (hooks/tests/block-gh-api-write-{a,b}.test.sh) so no file dominates a shard.
+# Sourced by the parts, never run on its own, and deliberately not named
+# *.test.sh so run-all.sh and CI never discover it. Part a = groups A1 through G2;
+# part b = groups F through L3. The cases live here and only here.
 #
 # Regression test for #812 — hooks/block-gh-api-write.sh must let a `gh api`
 # call through only when it can prove the call is a read, or a GraphQL mutation
@@ -44,13 +50,17 @@
 # dir), a failing fake `gh` first on PATH (the hook must never call gh), no
 # network. Requires jq (and git for group F, which skips without a repo).
 #
-# Run:  hooks/tests/block-gh-api-write.test.sh
+# Run:  hooks/tests/block-gh-api-write-{a,b}.test.sh
 # Exit: 0 = all assertions pass, 1 = at least one failed.
 
 # shellcheck disable=SC2016,SC1003  # single quotes are intentional: the hook must see literal $VAR / $(...) text
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)"
+
+# part_on <a|b>: whether the groups run. The parts set PART and source this file;
+# with PART unset every group runs, which is the original whole-file test.
+part_on() { [ "${PART:-all}" = all ] || [ "$PART" = "$1" ]; }
 HOOK="$REPO_ROOT/hooks/block-gh-api-write.sh"
 TEMPLATE="$REPO_ROOT/templates/settings.template.json"
 REAL_BASH="$(command -v bash)"
@@ -127,6 +137,7 @@ echo "#812 — hooks/block-gh-api-write.sh"
 MUT_OK='mutation($i:ID!,$b:String!){addComment(input:{subjectId:$i,body:$b}){clientMutationId}}'
 
 # =============================================================================
+if part_on a; then
 group "A1: implicit POST (fields / input without a method)"
 # =============================================================================
 block "-f field"               'gh api repos/o/r/issues -f title=x'
@@ -833,6 +844,8 @@ allow "git log --format with braces"          "git log --format='%h {x}'"
 allow "git log --format double-quoted braces" 'git log --format="%h {x} [y] *z?"'
 
 # =============================================================================
+fi
+if part_on b; then
 group "F: lexer default-output invariance (origin/main vs working copy)"
 # =============================================================================
 OLD_LEX="$TMP/shell-lex.old.sh"
@@ -1632,6 +1645,8 @@ else
 fi
 
 # =============================================================================
+fi
+
 echo
 echo "Case counts per group:"
 total=0

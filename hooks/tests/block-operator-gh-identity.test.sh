@@ -324,15 +324,26 @@ assert_allow "commit message highlight" 'git commit -m "highlight"' "GH_CONFIG_D
 assert_block "word-boundary gh still checked" 'echo high; gh pr review 1 --approve' "GH_CONFIG_DIR=$PERSONAL"
 
 echo "== performance bound on a ~40 KB command =="
+# The bound is on the hook's CPU time (user + sys, from bash's `time` keyword), not
+# on wall-clock: under a loaded machine (overlapping shards) the same analysis
+# takes several times longer by the clock while using the same CPU, and a
+# wall-clock bound made this case flaky (#834). A 30 s wall-clock backstop still
+# catches a hook that hangs. A failure prints wall time, CPU time, load average
+# and the first lines of the hook's stderr.
 big="$(head -c 40000 /dev/zero | tr '\0' 'x')"
 allowed_n=$((allowed_n + 1))
+big_rc_file="$TMP/big.rc"
+timed_big_hook() { run_hook "git commit -m \"high gh $big\"" "GH_CONFIG_DIR=$PERSONAL" > "$big_rc_file"; }
 t0=$SECONDS
-rc="$(run_hook "git commit -m \"high gh $big\"" "GH_CONFIG_DIR=$PERSONAL")"
+timing="$( { TIMEFORMAT='%U %S'; time timed_big_hook; } 2>&1 )"
 dt=$((SECONDS - t0))
-if [ "$rc" = "0" ] && [ "$dt" -le 10 ]; then
-  pass "40 KB commit message with gh word: exit 0 in ${dt}s"
+rc="$(cat "$big_rc_file")"
+cpu="$(awk '{ printf "%.2f", $1 + $2 }' <<<"$timing")"
+if [ "$rc" = "0" ] && awk -v c="$cpu" 'BEGIN { exit !(c + 0 < 10) }' && [ "$dt" -lt 30 ]; then
+  pass "40 KB commit message with gh word: exit 0, ${cpu}s CPU, ${dt}s wall (bound 10s CPU)"
 else
-  fail "40 KB commit message (exit=$rc, ${dt}s, bound 10s)"
+  load="$(uptime | awk -F'load averages?: ' '{ print $2 }')"
+  fail "40 KB commit message (exit=$rc, wall ${dt}s, cpu ${cpu}s, bound 10s CPU / 30s wall, load ${load}; hook stderr: $(head -n 3 "$TMP/stderr" 2>/dev/null | tr '\n' '|'))"
 fi
 
 echo

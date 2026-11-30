@@ -18,7 +18,7 @@
 # exact-string equality (not substring/regex), run over the real shipped
 # template. This file covers only the Layer 1 glob surface. The categorical
 # PreToolUse guard that #197 left out of scope is hooks/block-gh-api-write.sh
-# (#812, PLAN.md §3); it has its own suite, hooks/tests/block-gh-api-write.test.sh.
+# (#812, PLAN.md §3); it has its own suite, hooks/tests/block-gh-api-write-{a,b}.test.sh.
 #
 # Contract invariants asserted:
 #   Group 1 — all 4 verbs (POST/PATCH/PUT/DELETE) are denied in all 4 syntax
