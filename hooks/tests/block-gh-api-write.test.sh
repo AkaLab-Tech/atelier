@@ -27,6 +27,11 @@
 #      pager option, literal-value assignment, printf -v, unknown git flag,
 #      rg / sort / less / sed outside the read-only set); K2 allows (commit
 #      text, git -C grep, rg read flags, less -R, printf, assignment + gh api)
+#   L  builtins whose arguments the shell can evaluate (#829): L1 blocks (test /
+#      [ operators, printf conversions and escapes outside the closed set);
+#      L2 allows the closed printf forms and the data-only builtins; L3 is a
+#      hermetic witness under `zsh -f` and bash that the allowed forms do not
+#      evaluate a marker (skips without zsh)
 #
 # The roadmap-tracking-flow skill (claude-roadmap-tools plugin) ships outside
 # this repo and describes its board writes as role-level steps
@@ -1274,6 +1279,123 @@ allow "env wrapper with two assignments before a gh api read" \
   'env X=1 Y=2 gh api user'
 allow "gh api read piped into jq" \
   'gh api repos/o/r/issues | jq ".[0]"'
+
+# =============================================================================
+group "L1: builtins whose arguments the shell can evaluate, in a segment naming gh (block)"
+# =============================================================================
+# zsh evaluates part of the arguments of some builtins (an operand of the
+# variable-set and terminal-fd test operators; the numeric printf conversions
+# and `*` / positional forms) as an expression that can run a command
+# substitution. The marker text below is data to the hook; L3 shows the
+# remaining inert forms do not evaluate it.
+SUB='x[$(echo hi)]'
+for neg in "" "! "; do
+  for op in -v -t; do
+    block "test ${neg}${op} with gh text"  "test ${neg}${op} '$SUB' '$W'"
+    block "[ ${neg}${op} ] with gh text"   "[ ${neg}${op} '$SUB' '$W' ]"
+    block "test ${neg}${op} naming gh api" "test ${neg}${op} 'gh api x'"
+    block "[ ${neg}${op} ] naming gh api"  "[ ${neg}${op} 'gh api x' ]"
+  done
+done
+block "test -v after a separator"          "cd x && test -v '$SUB' 'gh api x'"
+block "test with a plain operator naming gh" "test -f 'gh api x'"
+block "[ with a plain operator naming gh"    "[ -f 'gh api x' ]"
+for conv in d i o u x X f F e E g G a A; do
+  block "printf %$conv naming gh"            "printf '%$conv' '$SUB' '$W'"
+  block "printf %5$conv naming gh"           "printf '%5.2$conv\\n' '$SUB' 'gh api x'"
+done
+block "printf star width"                    "printf '%*s' '$SUB' 'gh api x'"
+block "printf star precision"                "printf '%.*s' '$SUB' 'gh api x'"
+block "printf positional reference"          "printf '%1\$s' '$SUB' 'gh api x'"
+block "printf positional numeric"            "printf '%1\$d' '$SUB' 'gh api x'"
+block "printf %n"                            "printf '%n' 'gh api x'"
+block "printf trailing percent"              "printf 'gh api %' x"
+block "printf format with an expansion"      'printf "$(date)%s" "gh api x"'
+block "printf format held in a variable"     'printf "$F" "gh api x"'
+block "printf -- then a numeric conversion"  "printf -- '%d' '$SUB' 'gh api x'"
+block "printf -- then a star width"          "printf -- '%*s' 1 'gh api x'"
+block "printf numeric escape, octal"         "printf '\\101%s' 'gh api x'"
+block "printf numeric escape, hex"           "printf '\\x41%s' 'gh api x'"
+block "printf numeric escape, unicode"       "printf '\\u0041%s' 'gh api x'"
+block "printf numeric escape, long unicode"  "printf '\\U00000041%s' 'gh api x'"
+block "printf escape outside the closed set" "printf '\\e%s' 'gh api x'"
+block "printf trailing backslash"            "printf 'gh api \\'"
+block "test -v, gh text attached inside one word" "test -v 'a[\$(xgh api x)]'"
+block "[ -t ], gh text attached inside one word"  "[ -t 'xgh api' ]"
+block "printf %d, gh text attached inside one word" "printf '%d' 'a[\$(xgh api x)]'"
+block "printf -v still refused"              "printf -v x '%s' 'gh api x'"
+block "printf with a format naming gh api and a numeric conversion" \
+  "printf 'gh api %d' x"
+
+# =============================================================================
+group "L2: inert builtin forms naming gh (allow)"
+# =============================================================================
+for conv in s b q c; do
+  allow "printf %$conv with gh text"          "printf '%$conv' 'gh api repos/o/r/issues -X POST'"
+done
+allow "printf %s with flags and literal width"  "printf '%-10s|%+5s|% 5s|%#5s|%05s' 'gh api x' a b c d"
+allow "printf %s with literal precision"        "printf '%.3s %8.3s' 'gh api x' y"
+allow "printf %% literal"                       "printf '100%%\\n %s' 'gh api x'"
+allow "printf -- with a string format"          "printf -- '%s\\n' 'gh api x'"
+allow "printf with no conversion"               "printf 'run gh api to read'"
+for esc in n t '\' '"' a b f r v; do
+  allow "printf escape \\$esc"                  "printf 'gh api\\${esc}%s' x"
+done
+allow "printf escape single quote"              "printf \"gh api\\'%s\" x"
+allow "echo with gh text"                       "echo 'gh api repos/o/r/issues -X POST'"
+allow ": with gh text"                           ": 'gh api repos/o/r/issues -X POST'"
+allow "true with gh text"                       "true 'gh api repos/o/r/issues -X POST'"
+allow "false with gh text"                      "false 'gh api repos/o/r/issues -X POST'"
+allow "command -v with gh text"                 "command -v gh"
+allow "command -V with gh text"                 "command -V gh"
+allow "type with gh text"                       "type gh"
+allow "which with gh text"                      "which gh"
+allow "[ -f x ] && gh pr list"                  '[ -f x ] && gh pr list'
+allow "test -f x && gh pr list"                 'test -f x && gh pr list'
+allow "[[ ]] and gh api read"                   '[[ -n x ]] && gh api user'
+
+# =============================================================================
+group "L3: remaining inert builtin forms do not evaluate a marker (zsh -f and bash)"
+# =============================================================================
+if ! command -v zsh >/dev/null 2>&1; then
+  echo "  SKIP: zsh is not on PATH; L3 needs it"
+else
+  MARK="$TMP/l3-marker"
+  ARGM='x[$(: >'"$MARK"')]'
+  L3_FORMS=(
+    "echo '$ARGM'"
+    ": '$ARGM'"
+    "true '$ARGM'"
+    "false '$ARGM'"
+    "command -v '$ARGM'"
+    "command -V '$ARGM'"
+    "type '$ARGM'"
+    "which '$ARGM'"
+    "printf '%s\\n' '$ARGM'"
+    "printf '%b' '$ARGM'"
+    "printf '%q' '$ARGM'"
+    "printf '%c' '$ARGM'"
+    "printf '%-10s|%+5s|% 5s|%#5s|%05s' '$ARGM' '$ARGM' '$ARGM' '$ARGM' '$ARGM'"
+    "printf '%8.3s' '$ARGM'"
+    "printf -- '%s%%\\n' '$ARGM'"
+  )
+  for shname in zsh bash; do
+    for form in "${L3_FORMS[@]}"; do
+      count_case
+      if [ "$shname" = zsh ]; then
+        zsh -f -c "$form" >/dev/null 2>&1 </dev/null
+      else
+        "$REAL_BASH" -c "$form" >/dev/null 2>&1 </dev/null
+      fi
+      if [ -e "$MARK" ]; then
+        fail "$shname evaluated the marker: $form"
+        rm -f "$MARK"
+      else
+        pass "$shname: marker not evaluated: $form"
+      fi
+    done
+  done
+fi
 
 # =============================================================================
 echo
