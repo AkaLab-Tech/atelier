@@ -1326,6 +1326,24 @@ block "printf %d, gh text attached inside one word" "printf '%d' 'a[\$(xgh api x
 block "printf -v still refused"              "printf -v x '%s' 'gh api x'"
 block "printf with a format naming gh api and a numeric conversion" \
   "printf 'gh api %d' x"
+# A redirection word before the option, `--` or format must not hide them.
+block "printf >out before a numeric format"       "printf >/dev/null '%d' '$SUB' 'gh api x'"
+block "printf > out (separate target) then %d"    "printf > /dev/null '%d' '$SUB' 'gh api x'"
+block "printf 2>err before a numeric format"      "printf 2>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf 2> err (separate target) then %d"   "printf 2> /dev/null '%d' '$SUB' 'gh api x'"
+block "printf >out before a star width"           "printf >/dev/null '%*s' 1 'gh api x'"
+block "printf >out before an escape"              "printf >/dev/null '\\101%s' 'gh api x'"
+block "printf -- then >out then %d"               "printf -- >/dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then > out then %d"              "printf -- > /dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then 2>err then %d"              "printf -- 2>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf >out before --, then %d"            "printf >/dev/null -- '%d' '$SUB' 'gh api x'"
+block "printf 2> err before --, then %d"          "printf 2> /dev/null -- '%d' '$SUB' 'gh api x'"
+block "printf >out before -v"                     "printf >/dev/null -v x '%s' 'gh api x'"
+block "printf > out before -v"                    "printf > /dev/null -v x '%s' 'gh api x'"
+block "printf 2>err before -v"                    "printf 2>/dev/null -v x '%s' 'gh api x'"
+# The api-word path (gh text inside an attached word, no standalone gh word).
+block "printf >out %d, gh text attached (api-word path)" \
+  "printf >/dev/null '%d' 'a[\$(xgh api x)]'"
 
 # =============================================================================
 group "L2: inert builtin forms naming gh (allow)"
@@ -1338,6 +1356,13 @@ allow "printf %s with literal precision"        "printf '%.3s %8.3s' 'gh api x' 
 allow "printf %% literal"                       "printf '100%%\\n %s' 'gh api x'"
 allow "printf -- with a string format"          "printf -- '%s\\n' 'gh api x'"
 allow "printf with no conversion"               "printf 'run gh api to read'"
+allow "printf >out then a string format"        "printf >/dev/null '%s\\n' 'gh api x'"
+allow "printf > out then a string format"       "printf > /dev/null '%s\\n' 'gh api x'"
+allow "printf 2>err then a string format"       "printf 2>/dev/null '%s\\n' 'gh api x'"
+allow "printf 2> err then a string format"      "printf 2> /dev/null '%s\\n' 'gh api x'"
+allow "printf >out then -- then a string format" "printf >/dev/null -- '%s\\n' 'gh api x'"
+allow "printf -- then >out then a string format" "printf -- >/dev/null '%s\\n' 'gh api x'"
+allow "printf -- then 2> err then a string format" "printf -- 2> /dev/null '%s\\n' 'gh api x'"
 for esc in n t '\' '"' a b f r v; do
   allow "printf escape \\$esc"                  "printf 'gh api\\${esc}%s' x"
 done

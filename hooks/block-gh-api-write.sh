@@ -547,12 +547,18 @@ is_inert() {
     # printf takes no options (a leading -v assigns a shell variable) and only
     # a literal format from a closed allowlist (see printf_format_ok).
     printf)
-      case "${T[CI+1]:-}" in
-        '') return 0 ;;
-        --) k=$((CI + 2)) ;;
-        -?*) INERT_OPT=1; return 1 ;;
-        *) k=$((CI + 1)) ;;
-      esac
+      # Redirection words may sit anywhere before the option, `--` or format;
+      # they are skipped so the first real word is the one that is checked.
+      k=$((CI + 1))
+      while [ "$k" -lt "$N" ] && is_redir "${T[k]}"; do k=$((k + REDIR)); done
+      if [ "$k" -lt "$N" ]; then
+        case "${T[k]}" in
+          --)
+            k=$((k + 1))
+            while [ "$k" -lt "$N" ] && is_redir "${T[k]}"; do k=$((k + REDIR)); done ;;
+          -?*) INERT_OPT=1; return 1 ;;
+        esac
+      fi
       [ "$k" -lt "$N" ] || return 0
       printf_format_ok "${T[k]}" "${F:k:1}" || { INERT_OPT=2; return 1; }
       return 0 ;;
