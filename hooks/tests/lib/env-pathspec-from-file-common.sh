@@ -1,4 +1,12 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# Body of the env-pathspec-from-file test, split in #834 into three parts
+# (hooks/tests/env-pathspec-from-file-{a,b,c,d}.test.sh) so no file dominates a
+# shard. Sourced by the parts, never run on its own, and deliberately not named
+# *.test.sh so run-all.sh and CI never discover it. Part a = lib helpers and the
+# readable list file; b = unresolvable list files refused when env is dirty; d =
+# the same allowed when clean, -C / cd forms, unreadable and wrapped forms; c =
+# git commit and the no-false-positive guard.
 #
 # Regression test for task #770 section B — `git add|commit
 # --pathspec-from-file` in hooks/block-env-commit.sh and hooks/scan-git-add.sh,
@@ -18,14 +26,19 @@
 # `ls-files --exclude-standard` listing would miss. No test reads a fixture's
 # contents. Requires git + jq.
 #
-# Run:  hooks/tests/env-pathspec-from-file.test.sh
+# Run:  hooks/tests/env-pathspec-from-file-{a,b,c,d}.test.sh
 # Exit: 0 = all assertions pass, 1 = at least one failed.
 
 # shellcheck disable=SC2016  # test commands are literal text; no expansion wanted
 
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+
+# part_on <a|b|c>: whether the section group runs. The parts
+# (hooks/tests/env-pathspec-from-file-{a,b,c}.test.sh) set PART and source this
+# file; with PART unset every group runs, which is the original whole-file test.
+part_on() { [ "${PART:-all}" = all ] || [ "$PART" = "$1" ]; }
 COMMIT_HOOK="$REPO_ROOT/hooks/block-env-commit.sh"
 SCAN_HOOK="$REPO_ROOT/hooks/scan-git-add.sh"
 LIB="$REPO_ROOT/hooks/lib/env-names.sh"
@@ -150,8 +163,9 @@ else
 fi
 
 # =============================================================================
+if part_on a; then
 echo "lib helpers — env_pathspec_file_opt / env_pathspec_nul_opt"
-# shellcheck source=../lib/env-names.sh
+# shellcheck source=../../lib/env-names.sh
 # shellcheck disable=SC1091  # not followed without -x
 source "$LIB"
 
@@ -331,8 +345,19 @@ both "cwd = repo, relative plist.txt" 2 "$R_UNTRACKED" "git add --pathspec-from-
 both "git -C <dir> add --pathspec-from-file=oklist.txt (no env entry)" 0 "$TMP" "git -C $R_UNTRACKED add --pathspec-from-file=oklist.txt"
 both "cd <dir> && git add --pathspec-from-file=oklist.txt (no env entry)" 0 "$TMP" "cd $R_UNTRACKED && git add --pathspec-from-file=oklist.txt"
 
+else
+  # Parts b and c reuse these list files; part a creates them where its cases run.
+  L_PROT="$(list prot '.env.prod\n')"
+  L_NUL_PROT="$(list nulprot '.env.prod\0src/a.txt\0')"
+  L_NUL_OK="$(list nulok 'src/a.txt\0src/b.txt\0')"
+  L_OK="$(list ok 'src/a.txt\nsrc/b.txt\n')"
+  L_MODENT="$(list modent '.env.tracked\n')"
+  L_TPL="$(list tpl '.env.example\n')"
+  L_DEL="$(list del '.env.stagedel\n')"
+fi
+
 # =============================================================================
-echo "stdin / process substitution / missing / unreadable — refused when env is dirty"
+if part_on b || part_on d; then
 UNRESOLVED=(
   "git add --pathspec-from-file=-"
   "git add --pathspec-from-file -"
@@ -357,12 +382,16 @@ UNRESOLVED=(
   "git add --pathspec-from-file=$LISTS"
   "git add --pathspec-from-file=$LISTS/*"
 )
+if part_on b; then
+echo "stdin / process substitution / missing / unreadable — refused when env is dirty"
 for cmd in "${UNRESOLVED[@]}"; do
   for repo in "${ALL_DIRTY[@]}"; do
     both "[$(basename "$repo")] $cmd" 2 "$repo" "$cmd"
   done
 done
+fi
 
+if part_on d; then
 echo "stdin / process substitution / missing — allowed when no env file is in any dirty state"
 for cmd in "${UNRESOLVED[@]}"; do
   for repo in "$R_CLEAN" "$R_TEMPLATE" "$R_STAGEDEL"; do
@@ -411,7 +440,11 @@ for cmd in "${WRAPPED[@]}"; do
 done
 expect "block-env-commit: wrapped add naming a protected entry via a list file" 2 "$COMMIT_HOOK" "$R_UNTRACKED" "sh -c 'git add --pathspec-from-file=$L_PROT'"
 
+fi
+fi
+
 # =============================================================================
+if part_on c; then
 echo "git commit --pathspec-from-file (block-env-commit)"
 for spelling in "--pathspec-from-file=L" "--pathspec-from-file L" "--pathspec-from=L" "--pathspec-fr=L"; do
   s="${spelling//L/$L_OK}"
@@ -458,6 +491,7 @@ expect "block-env-commit: echo naming a pathspec flag" 0 "$COMMIT_HOOK" "$R_UNTR
 expect "block-env-commit: git diff --pathspec-from-file=- is not an add" 0 "$COMMIT_HOOK" "$R_UNTRACKED" "git diff --pathspec-from-file=-"
 expect "block-env-commit: git add src/a.txt with the staged env present" 0 "$COMMIT_HOOK" "$R_UNTRACKED" "git add src/a.txt"
 expect "block-env-commit: git commit of a staged deletion of an env file" 0 "$COMMIT_HOOK" "$R_STAGEDEL" "git commit -m x"
+fi
 
 echo
 echo "cases: $cases, failures: $fails"

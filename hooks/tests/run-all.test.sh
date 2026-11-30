@@ -24,13 +24,19 @@
 #     `shard: K/N discovered: T`, files: counts sum to T, a failure fails only
 #     its own shard, --only filters before sharding, an empty shard exits 0,
 #     malformed K/N exits 2, discovery order holds inside a shard
+#   - failure keep (#834): a failing run copies each failing file's output and a
+#     context.txt to ATELIER_TEST_KEEP_DIR (default $TMPDIR/atelier-test-failures)
+#     /<timestamp>-<pid>[-shard-K-of-N]; `kept:` and up to 20 FAIL lines per failing
+#     file follow FAILED:; a green run creates nothing
+#   - wall budget (#834): one WARN line only when the wall exceeds
+#     ATELIER_TEST_WALL_BUDGET (default 120); exit codes unchanged
 #
 # Hermetic: temp dirs only, no network, HOME redirected.
 #
 # Run:  hooks/tests/run-all.test.sh
 # Exit: 0 = all assertions passed, 1 = at least one failed.
 
-# shellcheck disable=SC2329  # helpers are invoked indirectly through chk
+# shellcheck disable=SC2329,SC2016  # helpers are invoked indirectly through chk; bash -c bodies are literal
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,7 +50,10 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/home"
 mkdir -p "$HOME"
-unset ATELIER_TEST_JOBS
+unset ATELIER_TEST_JOBS ATELIER_TEST_KEEP_DIR ATELIER_TEST_WALL_BUDGET
+# failure keep (#834) writes under TMPDIR by default: keep it inside the sandbox
+export TMPDIR="$TMP/tmpdir"
+mkdir -p "$TMPDIR"
 
 # mkdir_suite <name> -> echoes dir containing a copy of run-all.sh
 mkdir_suite() {
@@ -287,6 +296,100 @@ value_flag_rejected "--shard 2/0" --shard 2/0
 value_flag_rejected "--shard a/b" --shard a/b
 value_flag_rejected "--shard 2" --shard 2
 value_flag_rejected "--shard 1/2/3" --shard 1/2/3
+
+# Group — failure keep (#834): a failing run leaves its output and a context file,
+# prints kept: and a FAIL excerpt after FAILED:; a green run creates nothing.
+# failing <dir> <name> <n-fail-lines>: a test file that prints n FAIL lines and exits 1.
+failing() {
+  local d="$1" n="$2" k="$3" i
+  { echo '#!/usr/bin/env bash'
+    for ((i = 1; i <= k; i++)); do echo "echo '  FAIL: $n item $i'"; done
+    echo 'exit 1'; } >"$d/$n.test.sh"
+}
+after_failed() { sed -n '/^FAILED:/,$p' <<<"$OUTTXT"; }
+kept_path() { grep '^kept: ' <<<"$OUTTXT" | sed 's/^kept: //'; }
+
+D="$(mkdir_suite keepfail)"
+fake "$D" a 0; failing "$D" b 3
+KEEP="$TMP/keep-custom"
+export ATELIER_TEST_KEEP_DIR="$KEEP"
+run "$D" -j 2
+unset ATELIER_TEST_KEEP_DIR
+kp="$(kept_path)"
+chk "failing run keeps output: exit 1 (got $RC)" [ "$RC" -eq 1 ]
+chk "ATELIER_TEST_KEEP_DIR is honoured (kept under the custom dir)" [ "${kp#"$KEEP"/}" != "$kp" ]
+chk "kept dir holds the failing file's output" grep -qF 'FAIL: b item 2' "$kp/b.test.sh.out"
+chk "kept dir does not hold the passing file's output" [ ! -e "$kp/a.test.sh.out" ]
+chk "kept dir holds context.txt" [ -f "$kp/context.txt" ]
+chk "context.txt records jobs, discovered and per-file durations" \
+  bash -c 'grep -qF "jobs: 2" "$1" && grep -qF "discovered: 2" "$1" && grep -qF "b.test.sh" "$1" && grep -qF "uptime:" "$1"' _ "$kp/context.txt"
+chk "kept: line comes after FAILED:" bash -c 'printf "%s\n" "$1" | sed -n "/^FAILED:/,\$p" | grep -q "^kept: "' _ "$OUTTXT"
+chk "FAIL excerpt appears after FAILED:" bash -c 'printf "%s\n" "$1" | sed -n "/^FAILED:/,\$p" | grep -qF "FAIL: b item 3"' _ "$OUTTXT"
+chk "no shard tag in a non-sharded kept dir name" bash -c 'case "${1##*/}" in *-shard-*) exit 1 ;; esac' _ "$kp"
+chk "FAILED: line still names the file" has 'FAILED: b.test.sh'
+
+# the excerpt is capped at 20 FAIL lines per failing file
+D="$(mkdir_suite keepcap)"
+failing "$D" big 25
+export ATELIER_TEST_KEEP_DIR="$TMP/keep-cap"
+run "$D" -j 2
+unset ATELIER_TEST_KEEP_DIR
+chk "excerpt shows exactly 20 of 25 FAIL lines" [ "$(after_failed | grep -c 'FAIL: big item')" -eq 20 ]
+
+# the shard tag lands in the kept dir name
+D="$(mkdir_suite keepshard)"
+fake "$D" a 0; fake "$D" b 0; failing "$D" c 1; fake "$D" d 0
+export ATELIER_TEST_KEEP_DIR="$TMP/keep-shard"
+run "$D" -j 2 --shard 1/2
+unset ATELIER_TEST_KEEP_DIR
+kp="$(kept_path)"
+chk "sharded failure: kept dir name ends -shard-1-of-2 ($kp)" [ "${kp%-shard-1-of-2}" != "$kp" ]
+chk "sharded failure: output kept" [ -f "$kp/c.test.sh.out" ]
+chk "sharded failure: context.txt names the shard" grep -qF 'shard: 1/2' "$kp/context.txt"
+
+# default location: $TMPDIR/atelier-test-failures
+mkdir -p "$TMP/tmpdir"
+export TMPDIR="$TMP/tmpdir"
+run "$D" -j 2 --shard 1/2
+kp="$(kept_path)"
+chk "default keep dir is under \$TMPDIR/atelier-test-failures ($kp)" [ "${kp#"$TMP"/tmpdir/atelier-test-failures/}" != "$kp" ]
+
+# a green run creates nothing
+D="$(mkdir_suite keepgreen)"
+fake "$D" a 0; fake "$D" b 0
+rm -rf "$TMP/tmpdir/atelier-test-failures"
+export ATELIER_TEST_KEEP_DIR="$TMP/keep-green"
+run "$D" -j 2
+unset ATELIER_TEST_KEEP_DIR
+chk "green run exits 0 (got $RC)" [ "$RC" -eq 0 ]
+chk "green run prints no kept: line" nothas 'kept:'
+chk "green run creates no keep dir (custom)" [ ! -e "$TMP/keep-green" ]
+run "$D" -j 2
+chk "green run creates no keep dir (default)" [ ! -e "$TMP/tmpdir/atelier-test-failures" ]
+export TMPDIR="$TMP/tmpdir"
+
+# Group — wall budget warning (#834): only above the budget, exit code unchanged.
+D="$(mkdir_suite wallwarn)"
+fake "$D" slow 0 2
+export ATELIER_TEST_WALL_BUDGET=1
+run "$D" -j 2
+chk "wall over the budget prints one WARN line (got: $(grep -c 'WARN:' <<<"$OUTTXT"))" [ "$(grep -c '^WARN: wall [0-9]*s over the' <<<"$OUTTXT")" -eq 1 ]
+chk "WARN names the budget" has 's over the 1 s shard budget'
+chk "WARN does not change the exit code (got $RC)" [ "$RC" -eq 0 ]
+chk "WARN does not replace ALL PASS" has 'ALL PASS'
+export ATELIER_TEST_WALL_BUDGET=600
+run "$D" -j 2
+chk "wall under the budget prints no WARN" nothas 'WARN:'
+unset ATELIER_TEST_WALL_BUDGET
+run "$D" -j 2
+chk "default budget (120 s) prints no WARN for a 2 s run" nothas 'WARN:'
+fake "$D" bad 4
+export ATELIER_TEST_WALL_BUDGET=1
+export ATELIER_TEST_KEEP_DIR="$TMP/keep-warnfail"
+run "$D" -j 2
+unset ATELIER_TEST_WALL_BUDGET ATELIER_TEST_KEEP_DIR
+chk "over budget and failing: exit stays 1 (got $RC)" [ "$RC" -eq 1 ]
+chk "over budget and failing: both WARN and FAILED: present" both 'WARN: wall' 'FAILED: bad.test.sh'
 
 echo ""
 if [ "$fails" -eq 0 ]; then
