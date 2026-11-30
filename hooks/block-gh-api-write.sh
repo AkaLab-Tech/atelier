@@ -149,6 +149,7 @@ RE_API='(^|[^[:alnum:]_.-])api($|[^[:alnum:]_.-])'
 RE_ALIAS='(^|[^[:alnum:]_.-])alias($|[^[:alnum:]_.-])'
 RE_MUT='(^|[^[:alnum:]_])mutation($|[^[:alnum:]_])'
 RE_REDIR='^[0-9]*(>>|>\||>|<<<|<<-?|<>|<)(.*)$'
+RE_REDIR_OTHER='^(\{[^}]*\}|&)[<>]'
 RE_PIPE_SHELL='\|[[:space:]]*(sudo[[:space:]]+)?(bash|sh|zsh|dash|ksh|xargs|eval|source)([^[:alnum:]_.-]|$)'
 
 # Text names `gh` together with `api` or `alias` (case-insensitive).
@@ -551,11 +552,17 @@ is_inert() {
       # they are skipped so the first real word is the one that is checked.
       k=$((CI + 1))
       while [ "$k" -lt "$N" ] && is_redir "${T[k]}"; do k=$((k + REDIR)); done
+      # A word that starts like a redirection the skip above does not model
+      # (a named-fd or combined-stream form) is refused, never read as the
+      # format: the shell would take it as a redirection and the real format
+      # would go unchecked.
       if [ "$k" -lt "$N" ]; then
+        [[ "${T[k]}" =~ $RE_REDIR_OTHER ]] && { INERT_OPT=2; return 1; }
         case "${T[k]}" in
           --)
             k=$((k + 1))
-            while [ "$k" -lt "$N" ] && is_redir "${T[k]}"; do k=$((k + REDIR)); done ;;
+            while [ "$k" -lt "$N" ] && is_redir "${T[k]}"; do k=$((k + REDIR)); done
+            if [ "$k" -lt "$N" ] && [[ "${T[k]}" =~ $RE_REDIR_OTHER ]]; then INERT_OPT=2; return 1; fi ;;
           -?*) INERT_OPT=1; return 1 ;;
         esac
       fi

@@ -1344,6 +1344,33 @@ block "printf 2>err before -v"                    "printf 2>/dev/null -v x '%s' 
 # The api-word path (gh text inside an attached word, no standalone gh word).
 block "printf >out %d, gh text attached (api-word path)" \
   "printf >/dev/null '%d' 'a[\$(xgh api x)]'"
+# A named-fd or combined-stream redirection word is not the format: the shell
+# takes it as a redirection, so the real (evaluating) format must not go
+# unchecked (#829, review cycle 3).
+block "printf {fd}>out attached, then %d (gh api)"   "printf {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}>out attached, then %d (gh pr)"    "printf {fd}>/dev/null '%d' '$SUB' 'gh pr list'"
+block "printf {fd}> out split, then %d (gh api)"     "printf {fd}> /dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}> out split, then %d (gh pr)"      "printf {fd}> /dev/null '%d' '$SUB' 'gh pr list'"
+block "printf {fd}<>out read-write, then %d"         "printf {fd}<>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}<in named-fd read, then %d"        "printf {fd}</dev/null '%d' '$SUB' 'gh pr list'"
+block "printf {fd}>>out append, then %d"             "printf {fd}>>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then {fd}>out then %d"              "printf -- {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf -- then {fd}> out then %d (gh pr)"     "printf -- {fd}> /dev/null '%d' '$SUB' 'gh pr list'"
+block "printf 2>err then {fd}>out then %d"           "printf 2>/dev/null {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf 2> err then {fd}>out then %d (gh pr)"  "printf 2> /dev/null {fd}>/dev/null '%d' '$SUB' 'gh pr list'"
+block "printf >out then -- then {fd}>out then %d"    "printf >/dev/null -- {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}>out before -v"                    "printf {fd}>/dev/null -v x '%s' 'gh api x'"
+block "printf -v then {fd}>out word, then %d"        "printf -v x {fd}>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf &>out, then %d (gh api)"               "printf &>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf &>out, then %d (gh pr)"                "printf &>/dev/null '%d' '$SUB' 'gh pr list'"
+block "printf &>>out, then %d (gh api)"              "printf &>>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf &>> out split, then %d (gh pr)"        "printf &>> /dev/null '%d' '$SUB' 'gh pr list'"
+block "printf -- then &>out then %d"                 "printf -- &>/dev/null '%d' '$SUB' 'gh api x'"
+block "printf {fd}>out then star width"              "printf {fd}>/dev/null '%*s' 1 'gh api x'"
+block "printf {fd}>out then escape"                  "printf {fd}>/dev/null '\\101%s' 'gh api x'"
+# The api-word path (gh text inside an attached word, no standalone gh word).
+block "printf {fd}>out %d, gh text attached (api-word path)" \
+  "printf {fd}>/dev/null '%d' 'a[\$(xgh api x)]'"
 
 # =============================================================================
 group "L2: inert builtin forms naming gh (allow)"
@@ -1363,6 +1390,11 @@ allow "printf 2> err then a string format"      "printf 2> /dev/null '%s\\n' 'gh
 allow "printf >out then -- then a string format" "printf >/dev/null -- '%s\\n' 'gh api x'"
 allow "printf -- then >out then a string format" "printf -- >/dev/null '%s\\n' 'gh api x'"
 allow "printf -- then 2> err then a string format" "printf -- 2> /dev/null '%s\\n' 'gh api x'"
+allow "printf 2>err then a string format (gh pr)" "printf 2>/dev/null '%s\\n' 'gh pr list'"
+allow "printf format word containing > (string only)" "printf 'a>b %s' 'gh api x'"
+allow "printf format word containing < and > (string only)" "printf '<%s>\\n' 'gh api x'"
+allow "printf format starting with a brace (string only)" "printf '{%s}' 'gh api x'"
+allow "printf format with & before > (string only)" "printf 'a&>b %s' 'gh api x'"
 for esc in n t '\' '"' a b f r v; do
   allow "printf escape \\$esc"                  "printf 'gh api\\${esc}%s' x"
 done
@@ -1444,6 +1476,7 @@ else
     "printf star width or precision|printf '%*s' '@A@' y"
     "printf star width or precision|printf '%.*s' '@A@' y"
     "printf positional numeric|printf '%1\$d' '@A@'"
+    "printf named-fd redirection before an evaluating format|printf {fd}>/dev/null '%d' '@A@'"
   )
   for ctrl in "${L3_CTRL[@]}"; do
     cls="${ctrl%%|*}"; form="${ctrl#*|}"
