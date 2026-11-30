@@ -18,10 +18,10 @@
 # segment whose command word holds an expansion, sits behind an unknown wrapper,
 # or is an interpreter body that cannot be re-lexed (a leading `{`, `then`, `do`
 # and similar keyword is skipped when no `api` word is present); `-c`/eval bodies and `$(...)` substitutions are re-lexed (bounded
-# depth). Echo/printf, commit messages, searches, heredoc prose and the like
+# depth). Echo, commit messages, searches, heredoc prose and the like
 # are inert, unless that text is piped into an interpreter.
-# Inert is a closed rule: shell builtins count only in forms whose arguments
-# the shell takes as data, under bash and zsh; the command word counts only when nothing stands
+# Inert is a closed rule: `test`, `[` and `printf` are never inert in a segment
+# that names gh (the shell can evaluate their arguments); the command word counts only when nothing stands
 # before it (no assignment, no wrapper: the environment of a command can make it
 # run text), and only from a closed set of words. Some of those words are inert
 # with any arguments; the rest only when every option is in that word's
@@ -501,34 +501,8 @@ one_subst() {
 # it appears here, and tier 2 words only with options from their allowlist
 # (INERT_OPT=1 marks a refusal caused by an option).
 INERT_OPT=0
-# A printf format is inert text when it has no live expansion and holds only
-# string-type conversions (with the flag set - + space # 0 and literal-digit
-# width and precision), a literal %%, and a closed set of one-character
-# backslash escapes.
-printf_format_ok() { # $1: format word; $2: its expansion flag
-  local s="$1" c rest
-  [ "$2" = 0 ] || return 1
-  while [ -n "$s" ]; do
-    c="${s:0:1}"; s="${s:1}"
-    case "$c" in
-      '\')
-        case "${s:0:1}" in n|t|'\'|'"'|"'"|a|b|f|r|v) s="${s:1}" ;; *) return 1 ;; esac ;;
-      %)
-        if [ "${s:0:1}" = % ]; then s="${s:1}"; continue; fi
-        rest="$s"
-        while [[ "$rest" == [-+\ \#0]* ]]; do rest="${rest:1}"; done
-        while [[ "$rest" == [0-9]* ]]; do rest="${rest:1}"; done
-        if [ "${rest:0:1}" = . ]; then
-          rest="${rest:1}"
-          while [[ "$rest" == [0-9]* ]]; do rest="${rest:1}"; done
-        fi
-        case "${rest:0:1}" in s|b|q|c) s="${rest:1}" ;; *) return 1 ;; esac ;;
-    esac
-  done
-  return 0
-}
 is_inert() {
-  local b="$1" k t sub seen_dd
+  local b="$1" k t sub
   INERT_OPT=0
   case "$b" in
     # Tier 1: no option on macOS (BSD) or Linux (GNU) runs a program or shell
@@ -539,41 +513,11 @@ is_inert() {
     # The shell builtins in this tier (echo, :, true, false, command -v|-V,
     # type, which) were checked under bash and zsh and take every argument as
     # data. The external programs receive their arguments through exec and are
-    # out of scope of that check. A builtin whose arguments the shell can
-    # evaluate (the test builtins) is not in the set: INERT_OPT=2 marks that
-    # refusal.
-    test|'[') INERT_OPT=2; return 1 ;;
+    # out of scope of that check. The builtins whose arguments the shell can
+    # evaluate (test, [ and printf) are never inert in a segment that names gh,
+    # whatever their arguments: INERT_OPT=2 marks that refusal.
+    test|'['|printf) INERT_OPT=2; return 1 ;;
     # Tier 2 (below): inert only when every option is in the word's closed set.
-    # printf takes no options (a leading -v assigns a shell variable) and only
-    # a literal format from a closed allowlist (see printf_format_ok).
-    printf)
-      # Fail closed before the format: only a small closed set of redirection
-      # spellings may precede it, each with a fully known word count: an
-      # optional fd number, then `>`, `>>` or `<`, with the target either
-      # attached or the next word, the target a plain literal name. Any other
-      # word that starts like a redirection (or like a shell-syntax word) is
-      # refused, never read as the format: the shell would consume it and the
-      # real format would go unchecked.
-      k=$((CI + 1)); seen_dd=0
-      while [ "$k" -lt "$N" ]; do
-        t="${T[k]}"
-        if [[ "$t" =~ ^[0-9]*(\>\>|\>|\<)$ ]]; then
-          [ $((k + 1)) -lt "$N" ] && [ "${F:k:1}" = 0 ] && [ "${F:$((k + 1)):1}" = 0 ] \
-            && [[ "${T[k + 1]}" =~ ^[A-Za-z0-9_./-]+$ ]] || { INERT_OPT=2; return 1; }
-          k=$((k + 2)); continue
-        fi
-        if [[ "$t" =~ ^[0-9]*(\>\>|\>|\<)[A-Za-z0-9_./-]+$ ]]; then
-          [ "${F:k:1}" = 0 ] || { INERT_OPT=2; return 1; }
-          k=$((k + 1)); continue
-        fi
-        [[ "$t" =~ ^[0-9]*[\<\>\&\|\!] || "$t" =~ ^\{[^\}]*\}[\<\>\&\|\!] ]] && { INERT_OPT=2; return 1; }
-        if [ "$t" = -- ] && [ "$seen_dd" = 0 ]; then seen_dd=1; k=$((k + 1)); continue; fi
-        case "$t" in -?*) INERT_OPT=1; return 1 ;; esac
-        break
-      done
-      [ "$k" -lt "$N" ] || return 0
-      printf_format_ok "${T[k]}" "${F:k:1}" || { INERT_OPT=2; return 1; }
-      return 0 ;;
     rg)
       O_S0=" n i l w F s S v c H h I N q u U o x r "; O_S1=" e g t T A B C m f M j "
       O_L0=" --no-heading --heading --line-number --no-line-number --ignore-case --smart-case --case-sensitive --files-with-matches --files-without-match --word-regexp --fixed-strings --invert-match --count --with-filename --no-filename --hidden --no-ignore --follow --only-matching --line-regexp --quiet --files --json --column --vimgrep --stats "

@@ -26,12 +26,13 @@
 #      (assignment / env wrapper before an inert command naming gh, git grep
 #      pager option, literal-value assignment, printf -v, unknown git flag,
 #      rg / sort / less / sed outside the read-only set); K2 allows (commit
-#      text, git -C grep, rg read flags, less -R, printf, assignment + gh api)
-#   L  builtins whose arguments the shell can evaluate (#829): L1 blocks (test /
-#      [ operators, printf conversions and escapes outside the closed set);
-#      L2 allows the closed printf forms and the data-only builtins; L3 is a
-#      hermetic witness under `zsh -f` and bash that the allowed forms do not
-#      evaluate a marker (skips without zsh)
+#      text, git -C grep, rg read flags, less -R, assignment + gh api)
+#   L  builtins whose arguments the shell can evaluate (#829): `test`, `[` and
+#      `printf` are never inert in a segment naming gh. L1 blocks (test / [
+#      operators and every printf form, evaluating or plain string
+#      conversions); L2 allows the data-only builtins; L3 is a hermetic
+#      witness under `zsh -f` and bash that the remaining inert builtin forms
+#      do not evaluate a marker, with positive controls (skips without zsh)
 #
 # The roadmap-tracking-flow skill (claude-roadmap-tools plugin) ships outside
 # this repo and describes its board writes as role-level steps
@@ -633,7 +634,7 @@ group "E2: inert text that merely names gh api"
 # =============================================================================
 allow "echo with a write shape"          'echo "gh api -X POST repos/o/r/issues"'
 allow "echo unquoted"                    'echo gh api -X POST repos/o/r/issues'
-allow "printf"                           "printf '%s\\n' 'gh api repos/o/r/issues -f t=x'"
+block "printf (never inert in a segment naming gh, #829)" "printf '%s\\n' 'gh api repos/o/r/issues -f t=x'"
 allow "git commit -m"                    'git commit -m "docs: explain gh api -X POST handling"'
 allow "git commit -m multi-line"         $'git commit -m "fix: x\n\nblocks gh api -f calls"'
 allow "git commit -F - heredoc"          $'git commit -F - <<EOF\nfix: gh api -X POST note\nEOF'
@@ -1253,9 +1254,9 @@ allow "less -R on a file naming gh" \
   'less -R docs/gh-api-notes.md'
 allow "less -N on a file" \
   'less -N hooks/block-gh-api-write.sh'
-allow "printf without options naming gh api" \
+block "printf without options naming gh api (never inert, #829)" \
   'printf "%s\n" "gh api repos/o/r/issues -X POST"'
-allow "printf plain text naming gh api" \
+block "printf plain text naming gh api (never inert, #829)" \
   'printf "run gh api to read\n"'
 allow "echo naming gh api" \
   'echo "gh api repos/o/r/issues -X POST"'
@@ -1444,49 +1445,50 @@ block "printf format word starting with < (refused by design)" "printf '<%s>\\n'
 block "printf format word starting with > (refused by design)" "printf '>%s' 'gh api x'"
 
 # =============================================================================
-group "L2: inert builtin forms naming gh (allow)"
+group "L1: plain string-conversion printf forms naming gh (block, never inert)"
 # =============================================================================
 for conv in s b q c; do
-  allow "printf %$conv with gh text"          "printf '%$conv' 'gh api repos/o/r/issues -X POST'"
+  block "printf %$conv with gh text"          "printf '%$conv' 'gh api repos/o/r/issues -X POST'"
 done
-allow "printf %s with flags and literal width"  "printf '%-10s|%+5s|% 5s|%#5s|%05s' 'gh api x' a b c d"
-allow "printf %s with literal precision"        "printf '%.3s %8.3s' 'gh api x' y"
-allow "printf %% literal"                       "printf '100%%\\n %s' 'gh api x'"
-allow "printf -- with a string format"          "printf -- '%s\\n' 'gh api x'"
-allow "printf with no conversion"               "printf 'run gh api to read'"
-allow "printf >out then a string format"        "printf >/dev/null '%s\\n' 'gh api x'"
-allow "printf > out then a string format"       "printf > /dev/null '%s\\n' 'gh api x'"
-allow "printf 2>err then a string format"       "printf 2>/dev/null '%s\\n' 'gh api x'"
-allow "printf 2> err then a string format"      "printf 2> /dev/null '%s\\n' 'gh api x'"
-allow "printf >out then -- then a string format" "printf >/dev/null -- '%s\\n' 'gh api x'"
-allow "printf -- then >out then a string format" "printf -- >/dev/null '%s\\n' 'gh api x'"
-allow "printf -- then 2> err then a string format" "printf -- 2> /dev/null '%s\\n' 'gh api x'"
-allow "printf 2>err then a string format (gh pr)" "printf 2>/dev/null '%s\\n' 'gh pr list'"
-allow "printf format word containing > (string only)" "printf 'a>b %s' 'gh api x'"
-# A format that starts with < or > is refused by design (see the L1 case): the
-# lexer drops quotes, so it cannot be told apart from a redirection. One that
-# merely contains them, not at the start, is a string-only format and allows.
-allow "printf format word containing < and > not at the start (string only)" "printf 'a<%s>\\n' 'gh api x'"
-allow "printf > literal target, attached"       "printf >/tmp/x '%s\\n' 'gh api x'"
-allow "printf > literal target, detached"       "printf > /tmp/x '%s\\n' 'gh api x'"
-allow "printf >> literal target, attached"      "printf >>/tmp/x '%s\\n' 'gh api x'"
-allow "printf >> literal target, detached"      "printf >> /tmp/x '%s\\n' 'gh api x'"
-allow "printf < literal target, attached"       "printf </dev/null '%s\\n' 'gh api x'"
-allow "printf < literal target, detached"       "printf < /dev/null '%s\\n' 'gh api x'"
-allow "printf 2>> literal target, attached"     "printf 2>>/tmp/x '%s\\n' 'gh api x'"
-allow "printf 2>> literal target, detached"     "printf 2>> /tmp/x '%s\\n' 'gh api x'"
-allow "printf 1> literal target, detached"      "printf 1> out.txt '%s\\n' 'gh api x'"
-allow "printf 0< literal target, attached"      "printf 0<in.txt '%s\\n' 'gh api x'"
-allow "printf >out, -- after, string format"    "printf >/tmp/x -- '%s\\n' 'gh api x'"
-allow "printf > out, -- after, string format"   "printf > /tmp/x -- '%s\\n' 'gh api x'"
-allow "printf -- before > out, string format"   "printf -- > /tmp/x '%s\\n' 'gh api x'"
-allow "printf 2>> out, -- after (gh pr)"        "printf 2>> /tmp/x -- '%s\\n' 'gh pr list'"
-allow "printf format starting with a brace (string only)" "printf '{%s}' 'gh api x'"
-allow "printf format with & before > (string only)" "printf 'a&>b %s' 'gh api x'"
+block "printf %s with flags and literal width"  "printf '%-10s|%+5s|% 5s|%#5s|%05s' 'gh api x' a b c d"
+block "printf %s with literal precision"        "printf '%.3s %8.3s' 'gh api x' y"
+block "printf %% literal"                       "printf '100%%\\n %s' 'gh api x'"
+block "printf -- with a string format"          "printf -- '%s\\n' 'gh api x'"
+block "printf with no conversion"               "printf 'run gh api to read'"
+block "printf >out then a string format"        "printf >/dev/null '%s\\n' 'gh api x'"
+block "printf > out then a string format"       "printf > /dev/null '%s\\n' 'gh api x'"
+block "printf 2>err then a string format"       "printf 2>/dev/null '%s\\n' 'gh api x'"
+block "printf 2> err then a string format"      "printf 2> /dev/null '%s\\n' 'gh api x'"
+block "printf >out then -- then a string format" "printf >/dev/null -- '%s\\n' 'gh api x'"
+block "printf -- then >out then a string format" "printf -- >/dev/null '%s\\n' 'gh api x'"
+block "printf -- then 2> err then a string format" "printf -- 2> /dev/null '%s\\n' 'gh api x'"
+block "printf 2>err then a string format (gh pr)" "printf 2>/dev/null '%s\\n' 'gh pr list'"
+block "printf format word containing > (string only)" "printf 'a>b %s' 'gh api x'"
+block "printf format word containing < and > not at the start (string only)" "printf 'a<%s>\\n' 'gh api x'"
+block "printf > literal target, attached"       "printf >/tmp/x '%s\\n' 'gh api x'"
+block "printf > literal target, detached"       "printf > /tmp/x '%s\\n' 'gh api x'"
+block "printf >> literal target, attached"      "printf >>/tmp/x '%s\\n' 'gh api x'"
+block "printf >> literal target, detached"      "printf >> /tmp/x '%s\\n' 'gh api x'"
+block "printf < literal target, attached"       "printf </dev/null '%s\\n' 'gh api x'"
+block "printf < literal target, detached"       "printf < /dev/null '%s\\n' 'gh api x'"
+block "printf 2>> literal target, attached"     "printf 2>>/tmp/x '%s\\n' 'gh api x'"
+block "printf 2>> literal target, detached"     "printf 2>> /tmp/x '%s\\n' 'gh api x'"
+block "printf 1> literal target, detached"      "printf 1> out.txt '%s\\n' 'gh api x'"
+block "printf 0< literal target, attached"      "printf 0<in.txt '%s\\n' 'gh api x'"
+block "printf >out, -- after, string format"    "printf >/tmp/x -- '%s\\n' 'gh api x'"
+block "printf > out, -- after, string format"   "printf > /tmp/x -- '%s\\n' 'gh api x'"
+block "printf -- before > out, string format"   "printf -- > /tmp/x '%s\\n' 'gh api x'"
+block "printf 2>> out, -- after (gh pr)"        "printf 2>> /tmp/x -- '%s\\n' 'gh pr list'"
+block "printf format starting with a brace (string only)" "printf '{%s}' 'gh api x'"
+block "printf format with & before > (string only)" "printf 'a&>b %s' 'gh api x'"
 for esc in n t '\' '"' a b f r v; do
-  allow "printf escape \\$esc"                  "printf 'gh api\\${esc}%s' x"
+  block "printf escape \\$esc"                  "printf 'gh api\\${esc}%s' x"
 done
-allow "printf escape single quote"              "printf \"gh api\\'%s\" x"
+block "printf escape single quote"              "printf \"gh api\\'%s\" x"
+
+# =============================================================================
+group "L2: inert builtin forms naming gh (allow)"
+# =============================================================================
 allow "echo with gh text"                       "echo 'gh api repos/o/r/issues -X POST'"
 allow ": with gh text"                           ": 'gh api repos/o/r/issues -X POST'"
 allow "true with gh text"                       "true 'gh api repos/o/r/issues -X POST'"
@@ -1531,13 +1533,6 @@ else
     "command -V '@A@'"
     "type '@A@'"
     "which '@A@'"
-    "printf '%s\\n' '@A@'"
-    "printf '%b' '@A@'"
-    "printf '%q' '@A@'"
-    "printf '%c' '@A@'"
-    "printf '%-10s|%+5s|% 5s|%#5s|%05s' '@A@' '@A@' '@A@' '@A@' '@A@'"
-    "printf '%8.3s' '@A@'"
-    "printf -- '%s%%\\n' '@A@'"
   )
   for shname in zsh bash; do
     for form in "${L3_FORMS[@]}"; do
