@@ -1360,40 +1360,86 @@ group "L3: remaining inert builtin forms do not evaluate a marker (zsh -f and ba
 if ! command -v zsh >/dev/null 2>&1; then
   echo "  SKIP: zsh is not on PATH; L3 needs it"
 else
-  MARK="$TMP/l3-marker"
-  ARGM='x[$(: >'"$MARK"')]'
+  # Every run defines the array the marker's subscript refers to (the
+  # expression is only evaluated when it exists) and gets a fresh marker path
+  # under $TMP, so no marker is ever removed.
+  L3_N=0
+  l3_run() { # <shell> <form template with @A@>; sets L3_MARK, L3_HIT=0|1
+    L3_N=$((L3_N + 1))
+    L3_MARK="$TMP/l3-marker-$L3_N"
+    local arg form
+    arg='x[$(: >'"$L3_MARK"')]'
+    form="${2//@A@/$arg}"
+    if [ "$1" = zsh ]; then
+      zsh -f -c "typeset -a x; x=(a b c); $form" >/dev/null 2>&1 </dev/null
+    else
+      "$REAL_BASH" -c "x=(a b c); $form" >/dev/null 2>&1 </dev/null
+    fi
+    if [ -e "$L3_MARK" ]; then L3_HIT=1; else L3_HIT=0; fi
+  }
   L3_FORMS=(
-    "echo '$ARGM'"
-    ": '$ARGM'"
-    "true '$ARGM'"
-    "false '$ARGM'"
-    "command -v '$ARGM'"
-    "command -V '$ARGM'"
-    "type '$ARGM'"
-    "which '$ARGM'"
-    "printf '%s\\n' '$ARGM'"
-    "printf '%b' '$ARGM'"
-    "printf '%q' '$ARGM'"
-    "printf '%c' '$ARGM'"
-    "printf '%-10s|%+5s|% 5s|%#5s|%05s' '$ARGM' '$ARGM' '$ARGM' '$ARGM' '$ARGM'"
-    "printf '%8.3s' '$ARGM'"
-    "printf -- '%s%%\\n' '$ARGM'"
+    "echo '@A@'"
+    ": '@A@'"
+    "true '@A@'"
+    "false '@A@'"
+    "command -v '@A@'"
+    "command -V '@A@'"
+    "type '@A@'"
+    "which '@A@'"
+    "printf '%s\\n' '@A@'"
+    "printf '%b' '@A@'"
+    "printf '%q' '@A@'"
+    "printf '%c' '@A@'"
+    "printf '%-10s|%+5s|% 5s|%#5s|%05s' '@A@' '@A@' '@A@' '@A@' '@A@'"
+    "printf '%8.3s' '@A@'"
+    "printf -- '%s%%\\n' '@A@'"
   )
   for shname in zsh bash; do
     for form in "${L3_FORMS[@]}"; do
       count_case
-      if [ "$shname" = zsh ]; then
-        zsh -f -c "$form" >/dev/null 2>&1 </dev/null
-      else
-        "$REAL_BASH" -c "$form" >/dev/null 2>&1 </dev/null
-      fi
-      if [ -e "$MARK" ]; then
+      l3_run "$shname" "$form"
+      if [ "$L3_HIT" = 1 ]; then
         fail "$shname evaluated the marker: $form"
-        rm -f "$MARK"
       else
         pass "$shname: marker not evaluated: $form"
       fi
     done
+  done
+
+  # Positive controls: with the same setup, one known-evaluating form per L1
+  # class must write the marker under zsh, so a green L3 cannot be an artifact
+  # of the setup. Bash results are asserted as observed: its printf never
+  # evaluates a subscript; `test -v` / `-t` depend on the bash version, so
+  # that class is not asserted for bash.
+  L3_CTRL=(
+    "test/[ -v and -t|test -v '@A@'"
+    "test/[ -v and -t|[ -t '@A@' ]"
+    "printf numeric conversion|printf '%d' '@A@'"
+    "printf numeric conversion|printf '%x' '@A@'"
+    "printf star width or precision|printf '%*s' '@A@' y"
+    "printf star width or precision|printf '%.*s' '@A@' y"
+    "printf positional numeric|printf '%1\$d' '@A@'"
+  )
+  for ctrl in "${L3_CTRL[@]}"; do
+    cls="${ctrl%%|*}"; form="${ctrl#*|}"
+    count_case
+    l3_run zsh "$form"
+    if [ "$L3_HIT" = 1 ]; then
+      pass "zsh positive control writes the marker ($cls): $form"
+    else
+      fail "zsh positive control did not write the marker ($cls): $form"
+    fi
+    case "$cls" in
+      "printf "*)
+        count_case
+        l3_run bash "$form"
+        if [ "$L3_HIT" = 0 ]; then
+          pass "bash positive control, observed no marker ($cls): $form"
+        else
+          fail "bash wrote the marker ($cls): $form"
+        fi
+        ;;
+    esac
   done
 fi
 
