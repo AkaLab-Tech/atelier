@@ -149,7 +149,6 @@ RE_API='(^|[^[:alnum:]_.-])api($|[^[:alnum:]_.-])'
 RE_ALIAS='(^|[^[:alnum:]_.-])alias($|[^[:alnum:]_.-])'
 RE_MUT='(^|[^[:alnum:]_])mutation($|[^[:alnum:]_])'
 RE_REDIR='^[0-9]*(>>|>\||>|<<<|<<-?|<>|<)(.*)$'
-RE_REDIR_OTHER='^(\{[^}]*\}|&)[<>]'
 RE_PIPE_SHELL='\|[[:space:]]*(sudo[[:space:]]+)?(bash|sh|zsh|dash|ksh|xargs|eval|source)([^[:alnum:]_.-]|$)'
 
 # Text names `gh` together with `api` or `alias` (case-insensitive).
@@ -529,7 +528,7 @@ printf_format_ok() { # $1: format word; $2: its expansion flag
   return 0
 }
 is_inert() {
-  local b="$1" k t sub
+  local b="$1" k t sub seen_dd
   INERT_OPT=0
   case "$b" in
     # Tier 1: no option on macOS (BSD) or Linux (GNU) runs a program or shell
@@ -548,24 +547,30 @@ is_inert() {
     # printf takes no options (a leading -v assigns a shell variable) and only
     # a literal format from a closed allowlist (see printf_format_ok).
     printf)
-      # Redirection words may sit anywhere before the option, `--` or format;
-      # they are skipped so the first real word is the one that is checked.
-      k=$((CI + 1))
-      while [ "$k" -lt "$N" ] && is_redir "${T[k]}"; do k=$((k + REDIR)); done
-      # A word that starts like a redirection the skip above does not model
-      # (a named-fd or combined-stream form) is refused, never read as the
-      # format: the shell would take it as a redirection and the real format
-      # would go unchecked.
-      if [ "$k" -lt "$N" ]; then
-        [[ "${T[k]}" =~ $RE_REDIR_OTHER ]] && { INERT_OPT=2; return 1; }
-        case "${T[k]}" in
-          --)
-            k=$((k + 1))
-            while [ "$k" -lt "$N" ] && is_redir "${T[k]}"; do k=$((k + REDIR)); done
-            if [ "$k" -lt "$N" ] && [[ "${T[k]}" =~ $RE_REDIR_OTHER ]]; then INERT_OPT=2; return 1; fi ;;
-          -?*) INERT_OPT=1; return 1 ;;
-        esac
-      fi
+      # Fail closed before the format: only a small closed set of redirection
+      # spellings may precede it, each with a fully known word count: an
+      # optional fd number, then `>`, `>>` or `<`, with the target either
+      # attached or the next word, the target a plain literal name. Any other
+      # word that starts like a redirection (or like a shell-syntax word) is
+      # refused, never read as the format: the shell would consume it and the
+      # real format would go unchecked.
+      k=$((CI + 1)); seen_dd=0
+      while [ "$k" -lt "$N" ]; do
+        t="${T[k]}"
+        if [[ "$t" =~ ^[0-9]*(\>\>|\>|\<)$ ]]; then
+          [ $((k + 1)) -lt "$N" ] && [ "${F:k:1}" = 0 ] && [ "${F:$((k + 1)):1}" = 0 ] \
+            && [[ "${T[k + 1]}" =~ ^[A-Za-z0-9_./-]+$ ]] || { INERT_OPT=2; return 1; }
+          k=$((k + 2)); continue
+        fi
+        if [[ "$t" =~ ^[0-9]*(\>\>|\>|\<)[A-Za-z0-9_./-]+$ ]]; then
+          [ "${F:k:1}" = 0 ] || { INERT_OPT=2; return 1; }
+          k=$((k + 1)); continue
+        fi
+        [[ "$t" =~ ^[0-9]*[\<\>\&\|\!] || "$t" =~ ^\{[^\}]*\}[\<\>\&\|\!] ]] && { INERT_OPT=2; return 1; }
+        if [ "$t" = -- ] && [ "$seen_dd" = 0 ]; then seen_dd=1; k=$((k + 1)); continue; fi
+        case "$t" in -?*) INERT_OPT=1; return 1 ;; esac
+        break
+      done
       [ "$k" -lt "$N" ] || return 0
       printf_format_ok "${T[k]}" "${F:k:1}" || { INERT_OPT=2; return 1; }
       return 0 ;;
