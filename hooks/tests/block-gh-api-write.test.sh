@@ -1485,6 +1485,40 @@ for esc in n t '\' '"' a b f r v; do
   block "printf escape \\$esc"                  "printf 'gh api\\${esc}%s' x"
 done
 block "printf escape single quote"              "printf \"gh api\\'%s\" x"
+# Shapes that name gh through the segment text, an option other than -v, a
+# wrapper word, the api-word path, or a separator next to another command.
+block "printf -v naming gh api, string format"  "printf -v x '%s' 'gh api x'"
+block "printf -v naming gh pr"                  "printf -v x '%s' 'gh pr list'"
+block "printf -- -v naming gh"                  "printf -- -v 'gh api x'"
+block "printf with an unknown option naming gh" "printf -z '%s' 'gh pr list'"
+block "printf -x then a string format (gh api)" "printf -x '%s' 'gh api x'"
+block "printf naming gh pr (no api word)"       "printf '%s\\n' 'gh pr list'"
+block "printf naming gh, bare"                  "printf gh"
+block "printf naming gh after a separator"      "cd x && printf '%s\\n' 'gh pr list'"
+block "printf naming gh before a separator"     "printf '%s\\n' 'gh pr list'; echo done"
+block "printf naming gh after a pipe"           "echo a | printf '%s\\n' 'gh pr list'"
+block "printf naming gh in a brace group"       "{ printf '%s\\n' 'gh pr list'; }"
+block "printf naming gh in an if body"          "if true; then printf '%s\\n' 'gh pr list'; fi"
+block "printf, gh as a later segment word (api)" "printf '%s\\n' x; printf '%s\\n' 'gh api user'"
+block "printf api word path, plain string"      "printf '%s\\n' 'gh api user'"
+block "printf api word path, no format"         "printf 'gh api user'"
+block "printf api word path with -X GET text"   "printf '%s' 'gh api -X GET user'"
+block "printf api word, gh path-qualified"      "printf '%s\\n' '/usr/bin/gh api user'"
+block "command printf naming gh"                "command printf '%s\\n' 'gh pr list'"
+block "command printf naming gh api"            "command printf '%s\\n' 'gh api user'"
+block "builtin printf naming gh"                "builtin printf '%s\\n' 'gh pr list'"
+block "builtin printf naming gh api"            "builtin printf '%s\\n' 'gh api user'"
+block "command -- printf naming gh"             "command -- printf '%s\\n' 'gh pr list'"
+block "path-qualified printf naming gh" "/usr/bin/printf '%s\\n' 'gh pr list'"
+block "printf with env prefix naming gh"        "FOO=1 printf '%s\\n' 'gh pr list'"
+block "env printf naming gh"                    "env printf '%s\\n' 'gh pr list'"
+block "test naming gh pr (no api word)"         "test -n 'gh pr list'"
+block "[ naming gh pr (no api word)"            "[ -n 'gh pr list' ]"
+block "test naming gh api, string op"           "test 'gh api x' = y"
+block "[ naming gh api, string op"              "[ 'gh api x' = y ]"
+block "command test naming gh"                  "command test -n 'gh pr list'"
+block "builtin test naming gh"                  "builtin test -n 'gh pr list'"
+block "builtin [ naming gh"                     "builtin [ -n 'gh pr list' ]"
 
 # =============================================================================
 group "L2: inert builtin forms naming gh (allow)"
@@ -1500,6 +1534,16 @@ allow "which with gh text"                      "which gh"
 allow "[ -f x ] && gh pr list"                  '[ -f x ] && gh pr list'
 allow "test -f x && gh pr list"                 'test -f x && gh pr list'
 allow "[[ ]] and gh api read"                   '[[ -n x ]] && gh api user'
+# A printf whose own segment does not name gh stays inert; the refusal is
+# per segment, so a separate gh segment next to it is judged on its own.
+allow "printf (no gh) ; gh pr list"             "printf '%s\\n' hello; gh pr list"
+allow "printf (no gh) && gh pr list"            "printf '%s\\n' hello && gh pr list"
+allow "printf (no gh) then newline gh pr list"  $'printf \'%s\\n\' hello\ngh pr list'
+allow "printf (no gh) ; gh api read"            "printf '%s\\n' hello; gh api user"
+allow "printf (no gh) alone"                    "printf '%s\\n' hello"
+allow "printf -v (no gh) alone"                 "printf -v x '%s' hello"
+allow "printf (no gh) || gh pr list"            "printf '%s\\n' hello || gh pr list"
+allow "printf (no gh) piped to wc"              "printf '%s\\n' hello | wc -l"
 
 # =============================================================================
 group "L3: remaining inert builtin forms do not evaluate a marker (zsh -f and bash)"
