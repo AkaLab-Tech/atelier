@@ -223,6 +223,46 @@ could_be_push() {
   return 1
 }
 
+# Does this one word name push, for the unresolved-runner checks? Quotes and
+# backslashes are dropped and the word is lower-cased; it is split into runs of
+# name characters [a-z0-9_-], every other character ending a run. A run names push
+# when it contains the push or send-pack word and one of these holds:
+#   A. it starts with the word;
+#   B. the text before the word is exactly one of the dashed entry-point
+#      prefixes the hook already treats as git or plumbing push commands;
+#   C. the character just before the run is an expansion or glob character
+#      (masked single-quoted ones included, as a runner may evaluate them again),
+#      so the real prefix is only decided when the command runs.
+# Otherwise the word sits inside a fixed literal prefix that cannot become an
+# entry point, and text to the right of a run never changes its prefix. The
+# fail-closed size, depth and stdin-payload paths keep the broad substring test.
+names_push() {
+  local s c run="" prev=""
+  s="${1//\\/}"; s="${s//\"/}"; s="${s//\'/}"
+  gi_lc "$s"; s="$GI_LC"
+  local n=${#s} k
+  for ((k = 0; k <= n; k++)); do
+    c="${s:k:1}"
+    case "$c" in
+      [abcdefghijklmnopqrstuvwxyz0123456789_-]) run+="$c"; continue ;;
+    esac
+    if [ -n "$run" ]; then
+      case "$run" in
+        *push*|*send-pack*)
+          case "$run" in
+            push*|send-pack*|git-push*|http-push*|git-http-push*|git-send-pack*|http-send-pack*|git-http-send-pack*) return 0 ;;
+          esac
+          case "$prev" in
+            '$'|'`'|'{'|'}'|'('|')'|$'\002'|$'\003'|'*'|'?'|'['|']') return 0 ;;
+          esac ;;
+      esac
+      run=""
+    fi
+    prev="$c"
+  done
+  return 1
+}
+
 # --- push classification ------------------------------------------------------
 check_dest() { # refspec-side value (already stripped of '+'), label
   local d="$1" label="$2" nm
@@ -644,7 +684,9 @@ is_shell_name() { # lowercased basename
 # Unknown command word (caffeinate, stdbuf, arch, script, watch, flock, parallel,
 # ssh, pnpm exec, ...): any later token that starts a command is scanned like a
 # command of its own, and a token with whitespace that mentions git is rescanned
-# as a script (`ssh host 'git push ...'`, `watch 'git push ...'`).
+# as a script (`ssh host 'git push ...'`, `watch 'git push ...'`). The runner is
+# blocked when one argument names push (names_push) and another still has
+# expansion.
 scan_runner_tokens() { # depth tokens... (command word included)
   local depth="$1"; shift
   local -a tk=("$@")
@@ -665,7 +707,7 @@ scan_runner_tokens() { # depth tokens... (command word included)
       continue
     fi
     if gi_has_expansion "$x"; then hasexp=1; fi
-    gi_lc "$x"; case "$GI_LC" in *push*) haspush=1 ;; esac
+    if names_push "$x"; then haspush=1; fi
     case "$x" in
       *[[:space:]]*)
         scan_script "$(unmask "$x")" $((depth + 1))
@@ -760,12 +802,14 @@ scan_segment() { # depth tokens...
   local -a after=()
   if [ "$((i + 1))" -lt "$n" ]; then after=("${t[@]:$((i + 1))}"); fi
 
-  # unresolved command word: block only when the segment could be a push
+  # unresolved command word: block only when the command word or an argument
+  # names push under the closed rule of names_push
   if gi_has_expansion "$w" || case "$w" in *'*'*|*'?'*|*'['*) true ;; *) false ;; esac; then
-    gi_lc "$w"
-    case "$GI_LC" in *push*|*send-pack*) block "unresolved command word in a push" "command word '$w' still contains shell expansion and the segment mentions push (failing closed)" ;; esac
+    if names_push "$w"; then
+      block "unresolved command word in a push" "command word '$w' still contains shell expansion and the segment mentions push (failing closed)"
+    fi
     for x in ${after[@]+"${after[@]}"}; do
-      if could_be_push "$x"; then
+      if names_push "$x"; then
         block "unresolved command word in a push" "command word '$w' still contains shell expansion and an argument names push (failing closed)"
       fi
     done
