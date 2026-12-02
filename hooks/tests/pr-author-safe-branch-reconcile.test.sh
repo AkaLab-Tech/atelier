@@ -98,8 +98,7 @@ if jq -e . "$SETTINGS" >/dev/null 2>&1; then
     'Bash(git push --force *)' \
     'Bash(git push -f*)' \
     'Bash(git push * --delete *)' \
-    'Bash(git push * -d *)' \
-    'Bash(git push origin :*)'; do
+    'Bash(git push * -d *)'; do
     if jq -e --arg e "$entry" '.permissions.deny | index($e)' "$SETTINGS" >/dev/null 2>&1; then
       pass "settings.template.json: deny contains '$entry'"
     else
@@ -123,8 +122,11 @@ fi
 chk_prose "$PLAN" 'git push --force-with-lease origin task/*' \
   "PLAN §3: documents the --force-with-lease task-branch exception"
 
-chk_prose "$PLAN" 'git push origin :*' \
-  "PLAN §3: documents the remote-branch-delete deny (colon form)"
+chk_prose "$PLAN" 'git push * --delete *' \
+  "PLAN §3: documents the remote-branch-delete deny (delete flags)"
+
+chk_prose "$PLAN" 'are **not** in the template (#617)' \
+  "PLAN §3: records that the colon-delete denies are not in the template"
 
 # ---------------------------------------------------------------------------
 # Result

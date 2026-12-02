@@ -227,7 +227,9 @@ else
   #   *:main .. *:staging  → protected-branch destination of a src:dst refspec
   #   origin +*            → hard-force '+' refspec
   #   --all / --mirror     → bulk push (#35c), both flag positions
-  #   * :*                 → remote-ref deletion via an empty source side
+  #   (no `* :*` / `origin :*` entries: a deny ending in `:*` is a legacy
+  #    prefix rule where an inner `*` is literal, so it never matched; the
+  #    colon-delete forms are the hook's job, covered by assert_block, #617)
   #   send-pack/http-push  → push plumbing that updates remote refs directly (#808)
   #   config alias.* / remote.*.push* → in-command alias / remote-push config
   #                          writes that turn another command into a push (#808)
@@ -241,7 +243,6 @@ else
     'Bash(git push * --all*)'
     'Bash(git push --mirror*)'
     'Bash(git push * --mirror*)'
-    'Bash(git push * :*)'
     'Bash(git send-pack*)'
     'Bash(git http-push*)'
     'Bash(git config alias.*)'

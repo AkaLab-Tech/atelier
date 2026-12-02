@@ -762,7 +762,7 @@ is_atelier_managed_settings() {
   local f="$1"
   [ -f "$f" ] || return 1
   jq -e '
-    ((.permissions.deny // []) | index("Bash(git push --force*)") != null)
+    ((.permissions.deny // []) | index("Bash(git push --force)") != null)
     and ((.permissions.deny // []) | index("Bash(git push * main)") != null)
   ' "$f" >/dev/null 2>&1
 }
