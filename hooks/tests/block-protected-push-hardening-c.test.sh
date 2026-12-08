@@ -221,6 +221,10 @@ cls "large payload"
 # checks and skips only the time bounds.
 LARGE_BOUND=10
 LARGE_WALL_BACKSTOP=30
+# CPU bound for the commit-message prose case (#859): the layer-1 message strip
+# is linear (about 0.3 s here; the quadratic form took about 2.9 s), so a
+# regression to it trips this bound well before LARGE_BOUND.
+LARGE_PROSE_CPU_BOUND=1.5
 rawfile_run() { # file → rc in "$f.rc", hook stderr in "$f.err" (stdin JSON built from the file with jq --rawfile)
   local f="$1"
   jq -cn --rawfile c "$f" '{tool_name:"Bash", tool_input:{command:$c}}' > "$f.json"
@@ -232,7 +236,7 @@ rawfile_run() { # file → rc in "$f.rc", hook stderr in "$f.err" (stdin JSON bu
   )
 }
 large_case() { # desc file expected-rc
-  local desc="$1" f="$2" want="$3" t0 wall timing cpu code load over diag
+  local desc="$1" f="$2" want="$3" tight="${4:-}" t0 wall timing cpu code load over diag
   CASES=$((CASES + 1))
   [ "$want" = "2" ] && BLOCK_CASES=$((BLOCK_CASES + 1))
   t0=$SECONDS
@@ -246,6 +250,9 @@ large_case() { # desc file expected-rc
   if [ -z "${BPP_NO_TIMING:-}" ]; then
     awk -v c="$cpu" -v b="$LARGE_BOUND" 'BEGIN { exit !(c + 0 >= b + 0) }' && over=1
     [ "$wall" -ge "$LARGE_WALL_BACKSTOP" ] && over=2
+    if [ "$over" = 0 ] && [ -n "$tight" ]; then
+      awk -v c="$cpu" -v b="$tight" 'BEGIN { exit !(c + 0 >= b + 0) }' && over=3
+    fi
   fi
   if [ "$over" = 1 ]; then
     [ "$want" = "2" ] && BLOCK_FAILS=$((BLOCK_FAILS + 1))
@@ -253,6 +260,9 @@ large_case() { # desc file expected-rc
   elif [ "$over" = 2 ]; then
     [ "$want" = "2" ] && BLOCK_FAILS=$((BLOCK_FAILS + 1))
     fail "$desc took ${wall}s of wall-clock (backstop ${LARGE_WALL_BACKSTOP}s): a hook timeout fails open — $diag"
+  elif [ "$over" = 3 ]; then
+    [ "$want" = "2" ] && BLOCK_FAILS=$((BLOCK_FAILS + 1))
+    fail "$desc used ${cpu}s of CPU (regression bound ${tight}s, #859: the message strip must stay linear) — $diag"
   elif [ "$code" = "$want" ]; then
     pass "$desc → exit $code, ${cpu}s CPU, ${wall}s wall (bound ${LARGE_BOUND}s CPU)"
   else
@@ -276,9 +286,19 @@ if [ "$large1_bytes" -ge 50000 ]; then pass "generated payload 1 is tens of KB (
 else fail "payload 1 too small ($large1_bytes bytes)"; fi
 large_case "60 KB of git commands with no push"           "$TMP/large1" 0
 large_case "60 KB of git commands ending in a protected push" "$TMP/large2" 2
-large_case "60 KB commit message prose mentioning a push" "$TMP/large3" 0
+large_case "60 KB commit message prose mentioning a push" "$TMP/large3" 0 "$LARGE_PROSE_CPU_BOUND"
 large_case "6000 segments naming git"                     "$TMP/large4" 2
 large_case "200 KB command naming git"                    "$TMP/large5" 2
+cls_end
+
+# =============================================================================
+cls "layer-1 message strip equivalence (#859)"
+# =============================================================================
+# The linear strip must keep the verdicts of the former one: every -m payload is
+# data, and a real push after the message is still analysed.
+ha "two -m messages in one commit, both with push prose"    'git commit --allow-empty -m "docs: git push origin HEAD:main is blocked" -m "second: git push origin main is documented"'
+ha "commit message with glob characters and push prose"     'git commit --allow-empty -m "[core] *? (x) git push origin HEAD:main"'
+hb "commit -m message followed by a protected push"         'git commit --allow-empty -m "note"; git push origin HEAD:main'
 cls_end
 
 bpp_finish "part C"
