@@ -32,6 +32,8 @@
 #     whitespace-bearing tokens are rescanned as scripts; a shell reading stdin
 #     has its statically known payload (here-string, heredoc, echo/printf args)
 #     rescanned.
+#   - an empty-source refspec (`:<dst>`, a colon delete) is blocked whatever
+#     the destination, branch or tag (#841); it depends only on the shape.
 # Residual gaps (PLAN.md §3): scripts written first and run later, obfuscation
 # through files or encoded payloads, text fed to a shell that is not in the
 # command itself, and server-side protection (a separate control).
@@ -285,6 +287,9 @@ check_refspec() { # refspec, label
       src="${r%%:*}"; dst="${r#*:}"
       if [ -z "$src" ] && [ -z "$dst" ]; then
         block "matching push" "refspec ':' pushes every matching branch, protected ones included"
+      fi
+      if [ -z "$src" ]; then
+        block "remote ref delete (empty-source refspec)" "$label '$r' has an empty source, which deletes '$dst' on the remote; deleting remote refs is denied for every branch and tag"
       fi
       [ -z "$dst" ] && dst="$src"
       ;;
