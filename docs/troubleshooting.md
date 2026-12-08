@@ -306,11 +306,22 @@ When `atelier-worktree-create` provisions a task worktree, it copies only the en
 - Touches `package.json` / `pnpm-lock.yaml`
 - Touches `Dockerfile` / `docker-compose*`
 - Touches `.github/workflows/**`
+- Touches a path the project marks high-risk (`reviewRouting`); see [PR held as high-risk](#pr-held-as-high-risk-risk-routing)
 - Trips the **size gate** — the default budget is `>200 lines AND >10 files` (AND-gate, after exemptions for tests/lockfiles/migrations) per `scripts/atelier-pr-size-check`. Override per-project in `<project>/.atelier.json` (`prSize.exempt` entries add to the built-in exemptions; a PR whose changes are all exempt is still OVERSIZE above `prSize.maxExemptOnlyLines`, default 400 lines). If the check exits 2 ("size check failed"), it could not evaluate the PR: fetch the base (`git fetch origin <base>`) or check `gh auth status` and the repo. PRs that trip the gate are tagged `[OVERSIZE]` by `pr-author` and the orchestrator stops without retrying (M4.24 + M7.1.F27).
 - Has pending human review comments
 - Has a `request-changes` from the reviewer
 
 **Fix:** Review the PR yourself and merge it manually (`gh pr merge <N> --squash --delete-branch`). The held-back rules protect dependencies, CI, and large changes from going in without a human check. If you'd rather have atelier break the work into smaller tasks automatically, run `/atelier:slice-task` against the offending roadmap item — the `task-decomposer` agent will rewrite it as an epic with sub-tasks (M4.24).
+
+### PR held as high-risk (risk routing)
+
+**Symptom:** A PR is held although it touches no `package.json`, lockfile, `Dockerfile` or workflow file. The auto-merge result says `held: forbidden path(s) in diff: ... (risk: high)`, or `held: risk classification unavailable (...)`.
+
+**Cause:** Guardrail 4 with `reviewRouting.enabled: true` in `.atelier.json` on the base branch. At least one changed path matches the built-in high-risk list or the project's `reviewRouting.high` list. The `risk classification unavailable` hold means atelier could not classify the PR (for example `fetch origin <base>` failed, the config is not valid JSON, the file list was truncated) or could not read the routing state; it holds instead of guessing.
+
+**How to check:** From the project root run `atelier-pr-risk . --base origin/<base> --pr <N> --repo <owner/repo>`. Line 1 is the PR class (`low`, `medium` or `high`), followed by one `<class>\t<path>` line per changed file, so the `high` lines name the paths that caused the hold. `routing: off` means routing is not enabled on the base. An exit code of 2 (with `high` on line 1) is a classification error, and the reason is on stderr.
+
+**Fix:** Read the PR, then do one of these. Post a PR **review** (not a plain comment) from an admin or maintainer account that starts with `approve protected paths — <reason>`; a push after the approval makes it stale, so approve again. Or merge by hand (`gh pr merge <N> --squash --delete-branch`). Or, if the path should not count as high-risk, change `reviewRouting.high` in a separate PR. For `risk classification unavailable`, fix the cause the message names (fetch the base, repair `.atelier.json`) and let auto-merge re-evaluate.
 
 ### PR held with `held: CI not reported yet` on a base with no CI for PRs
 
