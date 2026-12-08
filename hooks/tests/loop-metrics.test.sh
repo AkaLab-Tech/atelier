@@ -101,7 +101,7 @@ cat > "$STUB_PRS" <<'JSON_EOF'
   "reviews":[],"comments":[]},
  {"number":8,"headRefName":"task/8-verdict-auto","author":{"login":"bot-a"},"createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T06:00:00Z","mergedBy":{"login":"bot-a"},
   "reviews":[{"author":{"login":"bot-r"},"state":"COMMENTED","body":"<!-- atelier-reviewer-verdict/v1 -->\nDecision: request-changes","submittedAt":"2026-12-01T00:20:00Z"},
-             {"author":{"login":"bot-r"},"state":"APPROVED","body":"ok now","submittedAt":"2026-12-01T00:40:00Z"}],"comments":[]},
+             {"author":{"login":"bot-r"},"state":"COMMENTED","body":"<!-- atelier-reviewer-verdict/v1 -->\nDecision: approve","submittedAt":"2026-12-01T00:40:00Z"}],"comments":[]},
  {"number":9,"headRefName":"task/9-verdict-hold","author":{"login":"bot-a"},"createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T07:00:00Z","mergedBy":{"login":"human"},
   "reviews":[{"author":{"login":"bot-r"},"state":"COMMENTED","body":"<!-- atelier-reviewer-verdict/v1 -->\nDecision: request-changes","submittedAt":"2026-12-01T00:20:00Z"}],"comments":[]}
 ]
@@ -169,6 +169,25 @@ eq "3: verdict mode alone -> 1 cycle" "1" "$(run --format json | jq -r .rc_total
 # a plain COMMENTED review without the v1 marker is not a cycle
 jq '[.[] | select(.number == 9) | .reviews[0].body = "Decision: request-changes"]' "$TMP/full.json" > "$STUB_PRS"
 eq "3: verdict text without the v1 marker is not a cycle" "0" "$(run --format json | jq -r .rc_total)"
+# verdict mode: v1 request-changes then v1 approve (PR 8, merged by the author) -> auto, cycle still counted
+jq '[.[] | select(.number == 8)]' "$TMP/full.json" > "$STUB_PRS"
+V="$(run --format json)"
+eq "3: v1 request-changes then v1 approve -> auto 1" "1" "$(printf '%s' "$V" | jq -r .auto)"
+eq "3: v1 request-changes then v1 approve -> operator 0" "0" "$(printf '%s' "$V" | jq -r .operator)"
+eq "3: v1 request-changes then v1 approve -> no reviewer hold" "0" "$(printf '%s' "$V" | jq -r '.holds.reviewer // 0')"
+eq "3: v1 request-changes then v1 approve -> cycle counted" "1" "$(printf '%s' "$V" | jq -r .rc_total)"
+# reverse order: v1 approve then v1 request-changes as the last verdict, merged by the operator -> reviewer hold
+jq '[.[] | select(.number == 8) | .mergedBy.login = "human" | .reviews[0].submittedAt = "2026-12-01T00:50:00Z"]' "$TMP/full.json" > "$STUB_PRS"
+V="$(run --format json)"
+eq "3: v1 approve then v1 request-changes -> auto 0" "0" "$(printf '%s' "$V" | jq -r .auto)"
+eq "3: v1 approve then v1 request-changes -> operator 1" "1" "$(printf '%s' "$V" | jq -r .operator)"
+eq "3: v1 approve then v1 request-changes -> reviewer hold 1" "1" "$(printf '%s' "$V" | jq -r .holds.reviewer)"
+# negative: "Decision: approve" without the v1 marker is not an approval
+jq '[.[] | select(.number == 8) | .reviews[1].body = "Decision: approve"]' "$TMP/full.json" > "$STUB_PRS"
+V="$(run --format json)"
+eq "3: approve text without the v1 marker -> auto 0" "0" "$(printf '%s' "$V" | jq -r .auto)"
+eq "3: approve text without the v1 marker -> operator 1" "1" "$(printf '%s' "$V" | jq -r .operator)"
+eq "3: approve text without the v1 marker -> reviewer hold 1" "1" "$(printf '%s' "$V" | jq -r .holds.reviewer)"
 cp "$TMP/full.json" "$STUB_PRS"
 
 # ---------------------------------------------------------------------------

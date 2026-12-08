@@ -95,6 +95,7 @@ prs_json="$(gh pr list --repo "$REPO" --state merged --search "merged:>=$since" 
 read -r -d '' METRICS_JQ <<'JQ_EOF' || true
   def has_phrase($re): ((.state == "COMMENTED" or .state == "APPROVED") and ((.body // "") | test($re; "i")));
   def v1_rc: ((.body // "") | contains("<!-- atelier-reviewer-verdict/v1 -->")) and ((.body // "") | test("Decision: *request-changes"));
+  def v1_approve: ((.body // "") | contains("<!-- atelier-reviewer-verdict/v1 -->")) and ((.body // "") | test("Decision: *approve"));
   def is_rc: (.state == "CHANGES_REQUESTED") or v1_rc;
   def pct($a; $p): if ($a | length) == 0 then null else $a[((($a | length) * $p) | ceil) - 1] end;
   [ .[] | select(.headRefName | startswith("task/")) ] as $prs
@@ -102,10 +103,10 @@ read -r -d '' METRICS_JQ <<'JQ_EOF' || true
       (.reviews // []) as $rv
       | ($rv | map(select(has_phrase("waive size|size waiver|exención de tamaño"))) | length > 0) as $size
       | ($rv | map(select(has_phrase("approve protected paths|apruebo archivos protegidos"))) | length > 0) as $prot
-      | ([ $rv[] | select((.author.login // "") == $reviewer and (.state == "APPROVED" or is_rc)) ] | sort_by(.submittedAt) | last) as $lastrev
+      | ([ $rv[] | select((.author.login // "") == $reviewer and (.state == "APPROVED" or v1_approve or is_rc)) ] | sort_by(.submittedAt) | last) as $lastrev
       | ([ $rv[] | select(.state == "COMMENTED" or .state == "CHANGES_REQUESTED") | .author.login // "" | select(. != $author and . != $reviewer) ]
          + [ (.comments // [])[] | .author.login // "" | select(. != $author and . != $reviewer) ]) as $foreign
-      | ([ $rv[] | select((.author.login // "") == $reviewer and (.state == "APPROVED")) ] | length) as $appr
+      | ([ $rv[] | select((.author.login // "") == $reviewer and (.state == "APPROVED" or v1_approve)) ] | length) as $appr
       | ((.author.login // "") == $author and $appr > 0 and ($foreign | length) == 0
          and (.mergedBy.login // "") == $author and ($size | not) and ($prot | not)) as $auto
       | { number, auto: $auto,
