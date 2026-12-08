@@ -212,6 +212,8 @@ cd <worktree_path> && ... prefix. See operator-rules.md § Operating against the
 
 Record the orchestrator's returned status for the final report.
 
+On every orchestrator return, apply `/atelier:next-task` §8 "Record review lessons" (this top-level session runs `atelier-memory learn`; it never blocks or changes the status and asks nothing).
+
 If this dispatch is refused with 'a hook changed this call's input', follow `/atelier:next-task` §8 (one verbatim re-issue, then the held line).
 
 ### 6. Produce the per-pass report
@@ -227,6 +229,7 @@ PRs found:   <N> open task/* PR(s)  [<M> draft + <K> out-of-band skipped]
   • #<NN> <title>  [<headRefName>]
     Disposition:  mergeable-now | unreviewed | needs-fix (request-changes)
     Outcome:      merged <sha> | held — <guardrails> | request-changes (<N> findings) | ...
+    Lessons:      <n> recorded  (omit when none)
 
 ▶ Waiting — re-poll next pass  (omit section if empty)
   • #<NN> <title>  [<headRefName>]
