@@ -61,6 +61,7 @@ chk_prose "$NEXT" '`signature` matches `^[a-z0-9][a-z0-9-]{0,63}$`' "next-task: 
 chk_prose "$NEXT" 'Drop malformed lines and note them' "next-task: malformed lines are dropped"
 chk_prose "$NEXT" 'or the block is `Lessons: none` or missing, do nothing' "next-task: none or missing block does nothing"
 chk_prose "$NEXT" 'the orchestrator and every other subagent never run `atelier-memory learn`' "next-task: only the top-level session records"
+chk_prose "$NEXT" 'contains none of the shell-active characters backtick' "next-task: paraphrase with shell-active characters is dropped"
 chk_prose "$NEXT" 'Exit 3 (refused' "next-task: exit 3 skips the line"
 chk_prose "$NEXT" 'never blocks or alters the status line and asks the operator nothing' "next-task: recording never blocks, alters the status or prompts"
 chk_prose "$NEXT" 'Lessons recorded: <n> (skipped <m>)' "next-task: prints the Lessons recorded line"
@@ -81,5 +82,3 @@ else
   echo "review-lessons-capture-prose (#854): $fails assertion(s) failed."
   exit 1
 fi
-
-chk_prose "$NEXT" 'contains none of the shell-active characters backtick' "next-task: paraphrase with shell-active characters is dropped"
