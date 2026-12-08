@@ -109,15 +109,16 @@ atelier-size-waiver --package-json-version-only <owner/repo> <NN>
 
 `package-json=version-only` (exit 0) removes `package.json` from the list (base and merge-base JSON are equal after `jq 'del(.version)'`). `package-json=changed` (exit 1) or any error (exit 2, including a JSON parse error) keeps it in the list — fail closed. Any other key changed in `package.json`, and any lockfile, Dockerfile, compose or workflow change, still needs approval.
 
-**Risk-routing paths.** Run the classifier against the base branch (it reads `reviewRouting` from `.atelier.json` as committed on the base, never the PR head):
+**Risk-routing paths.** Fetch the base, then run the classifier against `origin/<base>` (`<base>` is the PR's `baseRefName`, already read by the CI-coverage probe). It reads `reviewRouting` from `.atelier.json` as committed on `origin/<base>`, never the local base branch and never the PR head:
 
 ```bash
-atelier-pr-risk <project-root> --base <base-branch> --pr <NN> --repo <owner/repo>
+git -C <project-root> fetch origin <base>
+atelier-pr-risk <project-root> --base origin/<base> --pr <NN> --repo <owner/repo>
 ```
 
-Routing off (the default; the helper prints `medium` then `routing: off`, exit 0) → add nothing; guardrail 4 behaves exactly as above. Routing on (exit 0) → line 1 is the PR class, then one `<class>\t<path>` line per changed path: add every path whose class is `high` to the remaining forbidden-path list (union, deduplicated). This runs **after** the version-only exemption, so a `package.json` classed `high` stays on the list even when only `"version"` changed. If the PR class is `high` but no path line is `high`, add one synthetic entry `(risk: high — <helper reason>)`; the protected-paths approval clears it. Risk routing only adds paths: it never removes a static forbidden path.
+A failed `fetch origin <base>` holds with `held: risk classification unavailable (fetch origin <base> failed)`; never fall back to the local base or an existing remote-tracking ref. Routing off (the default; the helper prints `medium` then `routing: off`, exit 0) → add nothing; guardrail 4 behaves exactly as above. Routing on (exit 0) → line 1 is the PR class, then one `<class>\t<path>` line per changed path: add every path whose class is `high` to the remaining forbidden-path list (union, deduplicated). This runs **after** the version-only exemption, so a `package.json` classed `high` stays on the list even when only `"version"` changed. If the PR class is `high` but no path line is `high`, add one synthetic entry `(risk: high — <helper reason>)`; the protected-paths approval clears it. Risk routing only adds paths: it never removes a static forbidden path.
 
-Fail closed: when routing is enabled and the helper is missing, exits with anything but 0, or prints output that cannot be parsed (an exit 2 prints `high` on line 1 with the reason on stderr), hold with `held: risk classification unavailable (<reason>)`. Never a pass, and the protected-paths approval does not clear it.
+Fail closed, decided on the helper's output first (exit 0 with `routing: off` means routing off; exit 0 with a valid classification means routing on). When the helper is missing, exits with anything but 0, or prints output that cannot be parsed (an exit 2 prints `high` on line 1 with the reason on stderr), read the flag directly: `git -C <project-root> show origin/<base>:.atelier.json | jq -r '.reviewRouting.enabled'`. Value `true` → hold with `held: risk classification unavailable (<reason>)`. The read fails (no `origin/<base>`, no file, unparseable JSON, jq missing) or the value is neither `true` nor clearly off → hold the same way (routing state unknown). Only when the file is readable and `reviewRouting` is absent or `enabled` is `false`/absent is routing clearly off: continue without a risk hold, exactly as without routing. The hold is never a pass, and the protected-paths approval does not clear it.
 
 **Operator protected-paths approval.** When the (remaining) forbidden-path list is non-empty, run:
 
