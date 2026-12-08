@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+#
+# atelier-pr-risk — static PR risk classifier: low | medium | high from changed paths (#849).
+#
+# Usage: atelier-pr-risk <project-dir> --base <ref> (--pr <NN> [--repo <owner/name>] | --branch <name>) [--json]
+#
+# Reads `reviewRouting` from `.atelier.json` as committed at <ref> (`git show <ref>:.atelier.json`),
+# never the working tree and never the PR head: a PR cannot change its own class.
+#   { "reviewRouting": { "enabled": false, "high": ["glob"], "low": ["glob"] } }
+# Off by default: a missing file or block, or enabled != true, prints `medium` and
+# `routing: off`, exit 0, and fetches no diff. Configured globs EXTEND the built-in
+# defaults and never replace them. Each changed path is high if it matches any high
+# glob, else low if it matches any low glob, else medium; the PR class is the max
+# (any high -> high; all low -> low; else medium). Renames classify both paths.
+#   built-in high: workflows, Dockerfile*, docker-compose*, package.json, lockfiles,
+#                  .npmrc, .atelier.json, .roadmap.json, .claude/**, migrations
+#   built-in low:  docs/**, README*, CHANGELOG*, LICENSE*, tests (*.test.*, *.spec.*,
+#                  __tests__/, tests/)
+# Output (stable): line 1 is exactly low|medium|high, then one `<class>\t<path>` line
+# per changed path. --json prints {class, enabled, files:[{path,class}], reason} instead.
+# --pr mode reads the file list from the paginated pulls files API (previous_filename
+# covers renames) and cross-checks the count against `gh pr view --json changedFiles`.
+# Exit: 0 classified or routing off · 2 any error, with `high` on line 1 and the reason
+# on stderr (unresolvable base, unparseable or mistyped config, failed git/gh call,
+# truncated or empty file list, unknown flag). An error never yields low or medium.
+# Reads only; no state is modified.
+
+set -u
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+
+fail() { echo "high"; echo "atelier-pr-risk: $1" >&2; exit 2; }
+usage() { fail "usage: atelier-pr-risk <project-dir> --base <ref> (--pr <NN> [--repo <owner/name>] | --branch <name>) [--json]"; }
+
+dir=""; base=""; pr=""; repo=""; branch=""; json=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) [ $# -ge 2 ] || usage; base="$2"; shift 2 ;;
+    --pr) [ $# -ge 2 ] || usage; pr="$2"; shift 2 ;;
+    --repo) [ $# -ge 2 ] || usage; repo="$2"; shift 2 ;;
+    --branch) [ $# -ge 2 ] || usage; branch="$2"; shift 2 ;;
+    --json) json=1; shift ;;
+    -*) usage ;;
+    *) [ -z "$dir" ] || usage; dir="$1"; shift ;;
+  esac
+done
+[ -n "$dir" ] && [ -n "$base" ] || usage
+if [ -n "$pr" ] && [ -n "$branch" ]; then usage; fi
+[ -n "$pr" ] || [ -n "$branch" ] || usage
+case "$pr" in *[!0-9]*) fail "--pr must be a number" ;; esac
+
+command -v jq >/dev/null 2>&1 || fail "jq not found"
+git -C "$dir" rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1 || fail "cannot resolve base ref $base"
+
+emit_off() {
+  if [ "$json" = 1 ]; then
+    jq -nc '{class: "medium", enabled: false, files: [], reason: "routing: off"}'
+  else
+    echo "medium"
+    echo "routing: off"
+  fi
+  exit 0
+}
+
+raw=""
+if ! raw="$(git -C "$dir" show "$base:.atelier.json" 2>/dev/null)"; then
+  emit_off
+fi
+
+cfg="$(printf '%s' "$raw" | jq -c '
+  if type != "object" then {bad: "config is not an object"}
+  else (.reviewRouting // null) as $r
+    | if $r == null then {off: true}
+      elif ($r | type) != "object" then {bad: "reviewRouting is not an object"}
+      elif $r.enabled != true then {off: true}
+      elif (($r.high // []) | type) != "array" or ((($r.high // []) | map(type != "string") | any)) then {bad: "reviewRouting.high must be an array of strings"}
+      elif (($r.low // []) | type) != "array" or ((($r.low // []) | map(type != "string") | any)) then {bad: "reviewRouting.low must be an array of strings"}
+      else {high: ($r.high // []), low: ($r.low // [])}
+      end
+  end' 2>/dev/null)" || fail "$base:.atelier.json is not valid JSON"
+[ -n "$cfg" ] || fail "$base:.atelier.json is not valid JSON"
+
+if [ "$(printf '%s' "$cfg" | jq -r '.bad // empty')" != "" ]; then
+  fail "$(printf '%s' "$cfg" | jq -r '.bad')"
+fi
+[ "$(printf '%s' "$cfg" | jq -r '.off // false')" = "true" ] && emit_off
+
+HIGH=(
+  '.github/workflows/**'
+  'Dockerfile*' '**/Dockerfile*'
+  'docker-compose*' '**/docker-compose*'
+  'package.json' '**/package.json'
+  'pnpm-lock.yaml' 'package-lock.json' 'yarn.lock' '**/pnpm-lock.yaml' '**/package-lock.json' '**/yarn.lock'
+  '.npmrc' '**/.npmrc'
+  '.atelier.json' '.roadmap.json'
+  '.claude/**'
+  '**/migrations/**'
+)
+LOW=(
+  'docs/**'
+  'README*' '**/README*'
+  'CHANGELOG*' '**/CHANGELOG*'
+  'LICENSE*' '**/LICENSE*'
+  '**/*.test.*' '**/*.spec.*' '**/__tests__/**' '**/tests/**'
+)
+# Read line by line so a glob such as `**/*.spec.*` is never pathname-expanded.
+while IFS= read -r g; do
+  [ -n "$g" ] && HIGH+=("$g")
+done <<<"$(printf '%s' "$cfg" | jq -r '.high[]')"
+while IFS= read -r g; do
+  [ -n "$g" ] && LOW+=("$g")
+done <<<"$(printf '%s' "$cfg" | jq -r '.low[]')"
+
+# bash `case` globbing (`*` crosses `/`, bash 3.2 safe); a `**/` prefix is also tried
+# without the prefix so root-level paths match, as in atelier-pr-size-check.
+matches_any() {
+  local path="$1" pat nop
+  shift
+  for pat in "$@"; do
+    # shellcheck disable=SC2254
+    case "$path" in
+      $pat) return 0 ;;
+    esac
+    if [ "${pat#\*\*/}" != "$pat" ]; then
+      nop="${pat#\*\*/}"
+      # shellcheck disable=SC2254
+      case "$path" in
+        $nop) return 0 ;;
+      esac
+    fi
+  done
+  return 1
+}
+
+classify() {
+  if matches_any "$1" "${HIGH[@]}"; then echo high
+  elif matches_any "$1" "${LOW[@]}"; then echo low
+  else echo medium
+  fi
+}
+
+# Gather paths, one per line (renames contribute both the old and the new path).
+paths=""
+if [ -n "$branch" ]; then
+  git -C "$dir" rev-parse --verify --quiet "$branch^{commit}" >/dev/null 2>&1 || fail "cannot resolve branch $branch"
+  ns="$(git -C "$dir" -c core.quotepath=off diff --name-status -M "$base...$branch")" || fail "git diff $base...$branch failed"
+  paths="$(printf '%s\n' "$ns" | awk -F'\t' 'NF>=2 { for (i=2;i<=NF;i++) print $i }')"
+else
+  command -v gh >/dev/null 2>&1 || fail "gh not found (required for --pr)"
+  repo_flag=()
+  [ -n "$repo" ] && repo_flag=(--repo "$repo")
+  pr_json="$(cd "$dir" && gh pr view "$pr" "${repo_flag[@]+"${repo_flag[@]}"}" --json changedFiles)" \
+    || fail "gh pr view $pr failed"
+  changed="$(printf '%s' "$pr_json" | jq -r 'if (.changedFiles|type)=="number" then .changedFiles else empty end' 2>/dev/null)"
+  [ -n "$changed" ] || fail "gh pr view $pr returned an unexpected payload"
+  api_repo="{owner}/{repo}"
+  [ -n "$repo" ] && api_repo="$repo"
+  files_json="$(cd "$dir" && gh api --paginate "repos/$api_repo/pulls/$pr/files?per_page=100" --jq '.[] | {f: .filename, p: (.previous_filename // "")}')" \
+    || fail "gh api pulls/$pr/files failed"
+  listed="$(printf '%s\n' "$files_json" | jq -s 'length' 2>/dev/null)" || fail "could not parse the file list of PR #$pr"
+  [ "$changed" -le "$listed" ] 2>/dev/null || fail "PR #$pr has $changed files but only $listed were listed; risk cannot be evaluated"
+  paths="$(printf '%s\n' "$files_json" | jq -r '.f, (if .p != "" then .p else empty end)' 2>/dev/null)" \
+    || fail "could not parse the file list of PR #$pr"
+fi
+
+[ -n "$paths" ] || fail "no changed files found; risk cannot be evaluated"
+
+overall="low"
+lines=""
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  c="$(classify "$p")"
+  case "$c" in
+    high) overall="high" ;;
+    medium) [ "$overall" = "high" ] || overall="medium" ;;
+  esac
+  lines="${lines}${c}	${p}
+"
+done <<<"$paths"
+[ -n "$lines" ] || fail "no changed files found; risk cannot be evaluated"
+
+if [ "$json" = 1 ]; then
+  printf '%s' "$lines" | jq -Rn --arg class "$overall" \
+    '{class: $class, enabled: true, files: [inputs | split("\t") | {path: .[1], class: .[0]}], reason: "static path rules"}'
+else
+  echo "$overall"
+  printf '%s' "$lines"
+fi

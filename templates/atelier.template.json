@@ -1,5 +1,11 @@
 {
   "_comment": "Per-project atelier configuration. Created by /atelier:setup-project. The operator may edit this file; atelier never overwrites it once it exists. To reset to defaults, delete the file and re-run /atelier:setup-project.",
+  "reviewRouting": {
+    "_comment": "Static PR risk classifier read by atelier-pr-risk (#849). Off by default: with enabled=false every PR is medium. Read from the BASE ref only, so a PR cannot change its own class. `high` and `low` globs extend the built-in defaults and never replace them; high wins over low. Any error fails closed to high. Feeds the review routing in auto-merge and reviewer (#850, #851).",
+    "enabled": false,
+    "high": [],
+    "low": []
+  },
   "prSize": {
     "_comment": "Per-PR size budget enforced by atelier-pr-size-check (M7.1.F27). A PR is OVERSIZE when BOTH limits are exceeded after exempting auto-generated / test / migration files. The `exempt` entries extend the built-in defaults (they never replace them), and root ROADMAP.md / IN_PROGRESS.md / HISTORY.md are always exempt. A PR whose changes are all exempt is capped at `maxExemptOnlyLines` (default 400). Tune these as your project's reviewability tolerance evolves; very small repos may want stricter values, monorepos may want larger ones.",
     "maxLines": 200,
