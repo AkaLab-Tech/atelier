@@ -81,3 +81,5 @@ else
   echo "review-lessons-capture-prose (#854): $fails assertion(s) failed."
   exit 1
 fi
+
+chk_prose "$NEXT" 'contains none of the shell-active characters backtick' "next-task: paraphrase with shell-active characters is dropped"
