@@ -1615,6 +1615,9 @@ phase_c_1_setup_project_helper() {
   # and by reviewer / auto-merge after the PR exists. Reads
   # <project>/.atelier.json or falls back to built-in defaults.
   _phase_c_1_symlink_helper atelier-pr-size-check
+  # #849: atelier-pr-risk classifies a PR as low/medium/high from static path
+  # rules read from the base .atelier.json (reviewRouting, off by default).
+  _phase_c_1_symlink_helper atelier-pr-risk
   # #497: atelier-ci-coverage tells "CI not reported yet" from "no workflow
   # runs on PRs into this base" (auto-merge guardrail 3, the orchestrator's
   # pre-merge CI wait and /atelier:babysit-prs share this one probe).
