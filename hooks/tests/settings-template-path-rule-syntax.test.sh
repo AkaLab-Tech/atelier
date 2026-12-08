@@ -103,7 +103,7 @@ run_hook() {
   )
   echo "$?"
 }
-for c in 'git push origin :main' 'git push origin :master' 'git push origin :'; do
+for c in 'git push origin :main' 'git push origin :master' 'git push origin :' 'git push origin :task/x'; do
   rc="$(run_hook "$c")"
   [ "$rc" = "2" ] && pass "T5: hook blocks '$c' (exit 2)" || fail "T5: '$c' expected exit 2, got $rc"
 done
