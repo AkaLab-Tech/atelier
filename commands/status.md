@@ -1,6 +1,6 @@
 ---
 description: Show the operator what's in progress, what's blocked, and what's awaiting review — across the current project's roadmap, worktrees, and open PRs.
-allowed-tools: Read, Glob, Grep, Bash(git wt list), Bash(git branch:*), Bash(git status:*), Bash(gh pr list:*), Bash(atelier-task-backend:*), Bash(gh issue list:*), Bash(gh api graphql:*), Bash(atelier-project-item:*)
+allowed-tools: Read, Glob, Grep, Bash(git wt list), Bash(git branch:*), Bash(git status:*), Bash(gh pr list:*), Bash(atelier-task-backend:*), Bash(gh issue list:*), Bash(gh api graphql:*), Bash(atelier-project-item:*), Bash(atelier-loop-metrics:*)
 ---
 
 You are running the `/status` slash command. This is **read-only** — never modify any file or perform a git/gh write.
@@ -78,6 +78,10 @@ Two independent kinds of blocked, always checked regardless of `BACKEND`:
   followed by the same `subIssues` + `fieldValueByName(name:"Status")` query from the task-discovery recipe, run against the returned `parent.number`.
 - Render every epic found this way under its own dashboard section (below), annotated `(epic, N/M slices done)` — **never** alongside anything that looks like an open, claimable task. This is the annotation the operator needs: a corrective signal that a `Todo`-looking board item is not actually available backlog.
 
+### 6. Loop metrics (#848)
+
+Run `atelier-loop-metrics --worktree <path> [--worktree <path> ...] --blocked <N>` **once**, after section 4, passing the `task/*` worktree paths already gathered in section 2 (no second `git wt list`) and the hard-stopped count from section 4's `gh issue list` (omit `--blocked` if that call failed). Use its text output verbatim as the `▶ Loop metrics` block (at most 5 lines, window in the heading). The helper makes one merged-PR search call plus identity lookups and writes nothing. **Never** list the board or run any `gh project …` / `atelier-project-cache` refresh for this section.
+
 ## Output format
 
 Use this exact dashboard shape so the operator can grep / scan reliably:
@@ -139,6 +143,14 @@ Use this exact dashboard shape so the operator can grep / scan reliably:
   • IN_PROGRESS entry without worktree: <#id> — <title>
 
   (omit if there are none)
+
+▶ Loop metrics (last <N> days, <M> task PRs)
+  PR open→merge: median <dur> · p90 <dur>   (max when fewer than 5 PRs)
+  Auto-merged: <a>/<M> (<pct>%) · operator: <o> — <guardrail> <n>, ... (inferred)
+  Review cycles: <x> request-changes/PR · <k>/<M> PRs had ≥1
+  In flight: #<id> claimed <age> ago, attempts <n>/6 · blocked: <N>
+
+  (always shown, placed last; no cost/token metric)
 ```
 
 ## Decision rules
@@ -149,6 +161,8 @@ Use this exact dashboard shape so the operator can grep / scan reliably:
 - If `gh issue list` fails (not authenticated, no network), report `Blocked (hard-stopped): <unavailable — gh auth status?>` and continue with the other sections — do not skip the whole `▶ Blocked` section, the dependency-gated subsection may still be renderable.
 - If `git wt list` fails (binary missing), report `Worktrees: <git-wt not installed — see /atelier:doctor>` and continue.
 - If a section 5 `gh api graphql` call fails (not authenticated, no network, or the repo has no native sub-issues feature enabled), report `Epics in flight: <unavailable — gh auth status?>` and continue — do not skip the rest of the dashboard over this one section.
+- If `atelier-loop-metrics` fails (not authenticated, no network), render `Loop metrics: <unavailable — gh auth status?>` and finish the dashboard — never abort it.
+- The loop metrics helper never lists the board: no `gh project` call and no `atelier-project-cache` refresh, ever.
 
 ## Edge cases
 

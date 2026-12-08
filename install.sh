@@ -1609,6 +1609,9 @@ phase_c_1_setup_project_helper() {
   # to evaluate the Phase 7 ship gate (≥80% autonomous on a sample of 10
   # atelier-driven tasks).
   _phase_c_1_symlink_helper atelier-measure-merge-rate
+  # #848: atelier-loop-metrics is the read-only per-loop throughput metrics
+  # helper behind the `Loop metrics` section of /atelier:status.
+  _phase_c_1_symlink_helper atelier-loop-metrics
   # M7.1.F27: atelier-pr-size-check enforces the per-PR size budget
   # (AND-gate over lines + files, after exempting tests / lockfiles /
   # migrations). Invoked by pr-author / pr-flow before `gh pr create`
@@ -2070,6 +2073,8 @@ TERMINAL HELPERS (run directly, no `atelier` prefix needed)
                                     plan does not name (orchestrator)
   atelier-measure-merge-rate        Sample N most-recently-merged PRs,
                                     measure autonomous merge rate
+  atelier-loop-metrics              Read-only per-loop throughput metrics
+                                    (PR open->merge, auto vs operator)
   atelier-task-resolve              Resolve which registered project
                                     owns the current cwd
 
