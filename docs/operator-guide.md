@@ -601,6 +601,34 @@ With review routing turned on (the `reviewRouting` block in `.atelier.json`; it 
 
 **Residual risk.** Same as for the size waiver: the guarantee rests on atelier's agents not holding your personal GitHub credentials. An agent that pointed `gh` at your personal config (for example `~/.config/gh`) or drove your logged-in Chrome could forge an approval in your name.
 
+## Review depth by risk (risk routing)
+
+Not every PR needs the same amount of scrutiny. Risk routing sorts each PR by the files it changes:
+
+- **low**: only documentation, tests or similar (`docs/**`, `README*`, `CHANGELOG*`, `LICENSE*`, test files). The reviewer goes lighter.
+- **medium**: everything else. Nothing changes from today.
+- **high**: workflows, `Dockerfile*`, `docker-compose*`, `package.json`, lockfiles, `.npmrc`, `.atelier.json`, `.roadmap.json`, `.claude/**`, migrations, plus any path you add to the `high` list. The reviewer goes deeper, and auto-merge waits for you.
+
+It is **off by default**. To turn it on, add this to `.atelier.json` in the project root (`high` and `low` are optional lists of paths that extend the built-in ones and never replace them):
+
+```json
+{
+  "reviewRouting": {
+    "enabled": true,
+    "high": ["src/payments/**"]
+  }
+}
+```
+
+What changes once it is on:
+
+- A high-risk PR is held for an operator look, even when nothing in it is a protected file. You release it the way described in [Approving protected files](#approving-protected-files): a review with `approve protected paths — <reason>`, valid for the current head only.
+- The reviewer reads less on low PRs and more on high PRs, and always publishes its verdict, whatever the class.
+- The rules are read from the base branch (`origin/<base>`), never from the PR itself, so a PR cannot loosen its own routing. Routing only adds holds; it never relaxes the size limit, the protected-paths approval or any other guardrail, and the size waiver stays separate.
+- If atelier cannot classify the PR, or cannot read the routing state, it holds the PR instead of merging. See [PR held as high-risk](troubleshooting.md#pr-held-as-high-risk-risk-routing).
+
+atelier uses this on its own repo. Its high-risk list is `hooks/**`, `templates/settings.template.json`, `install.sh`, `bootstrap.sh`, `skills/auto-merge/**`, `scripts/atelier-pr-size-check`, `scripts/atelier-size-waiver`, `scripts/atelier-review-verdict`, `agents/reviewer.md` and `.atelier.json`.
+
 ---
 
 ## If something goes wrong
