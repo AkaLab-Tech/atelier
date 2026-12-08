@@ -135,6 +135,8 @@ gh pr view <NN> --repo <owner/repo> --json files \
 
 If `package.json` is in the list, run `atelier-size-waiver --package-json-version-only <owner/repo> <NN>`: `package-json=version-only` (exit 0) removes it from the list (only the top-level `"version"` changed); `package-json=changed` or any error (including a parse error) keeps it. Lockfile, Dockerfile, compose and workflow changes are never exempt.
 
+Risk-routing paths. After that exemption, run `atelier-pr-risk <project-root> --base <base-branch> --pr <NN> --repo <owner/repo>` (config read from the base branch only). Routing off (`routing: off`, exit 0) → add nothing. Routing on (exit 0) → add every `<class>\t<path>` line classed `high` to the list (deduplicated; a `package.json` classed high stays even when only `"version"` changed); a PR class `high` with no `high` path line adds one entry `(risk: high — <reason>)`. Fail closed: routing on and the helper missing, exiting non-zero, or unparseable → disposition `held — risk classification unavailable (<reason>)`, terminal, and the protected-paths approval does not clear it. Risk routing only adds paths: it never removes one and never satisfies guardrail 5. The held line tags risk-added entries: `<static list>, <risk list> (risk: high)`.
+
 Non-empty list → run `atelier-size-waiver --kind protected-paths <owner/repo> <NN>`. `waiver=valid kind=protected-paths` with its `sha` equal to the PR's current head sha passes the guardrail; note `forbidden <list> APPROVED by @<login> (sha <7>)` in the per-PR row and continue to guardrail 5. Anything else (`none`, `stale`, `untrusted`, `ambiguous`, another kind, a sha mismatch, an error) → disposition: `held — forbidden path(s) in diff: <list>`, and the held line says how to approve: a repo admin/maintainer submits a PR review starting with `approve protected paths` (or `apruebo archivos protegidos`) and a reason (covers only the current head). Terminal. Never dispatch. A size waiver never satisfies this guardrail, and this approval never satisfies guardrail 5.
 
 **Guardrail 5 — size.**
@@ -172,7 +174,7 @@ Asking: run `atelier-size-waiver --question <owner/repo> <NN> --project <project
 
 **Final disposition after all guardrails pass:**
 
-- `reviewDecision == "APPROVED"` + CI green + not conflicting + no forbidden files (or validly approved) + not oversize (or validly waived) + no pending comments → **mergeable-now**. Actionable.
+- `reviewDecision == "APPROVED"` + CI green + not conflicting + no forbidden or high-risk files (or validly approved) + not oversize (or validly waived) + no pending comments → **mergeable-now**. Actionable.
 - `reviewDecision` null/`REVIEW_REQUIRED` + count of approved reviews == 0 → **unreviewed**. Actionable.
 - `reviewDecision == "CHANGES_REQUESTED"` + `reviewFix.enabled: true` → **needs-fix-dispatchable**. Actionable.
 
@@ -249,12 +251,12 @@ Pass verdict: terminal | re-poll suggested (<N> PR(s) waiting on CI)
 
 ## Hard refusals
 
-- **Never** dispatch the orchestrator for a PR whose triage disposition is terminal (CI-failed, conflicting, forbidden files without a valid operator approval, OVERSIZE without a valid operator waiver, pending human comments). The triage front-end exists to prevent fruitless re-dispatch cycles.
+- **Never** dispatch the orchestrator for a PR whose triage disposition is terminal (CI-failed, conflicting, forbidden files without a valid operator approval (including high-risk paths from review routing), OVERSIZE without a valid operator waiver, pending human comments). The triage front-end exists to prevent fruitless re-dispatch cycles.
 - **Never** touch non-`task/*` PRs. They are listed once as `skipped (out-of-band)` and then ignored.
 - **Never** re-review or re-dispatch a PR that another lane or session was denied on (a `held` PR with a classifier denial tag). A review lane is an up-front topology choice, never a way around a denial — see `operator-rules.md` § "Multi-session setups (plan + worker sessions)".
 - **Never** merge directly. All state-changing writes go through the orchestrator's `reviewer → auto-merge` path. babysit-prs is a fan-out + convergence layer, not an independent merge actor.
 - **Never** implement an internal sleep/poll loop. One pass, one return. `/loop` is the recurring mechanism.
 - **Never** dispatch orchestrators in parallel. Drive one PR at a time — sequential dispatch prevents concurrent merges from racing on shared GitHub state.
 - **Never** weaken or skip a guardrail. All six are applied faithfully in triage; the orchestrator's `auto-merge` skill remains authoritative and short-circuits on the first failure regardless.
-- **Never** merge the never-auto-merge set: draft, non-`task/*`, forbidden files without a valid operator approval, oversize without a valid operator waiver, pending human comments, `CHANGES_REQUESTED` with `reviewFix.enabled: false`, CI-failed, conflicting.
+- **Never** merge the never-auto-merge set: draft, non-`task/*`, forbidden files without a valid operator approval (including high-risk paths from review routing), oversize without a valid operator waiver, pending human comments, `CHANGES_REQUESTED` with `reviewFix.enabled: false`, CI-failed, conflicting.
 - **Never** honour a `decisionPolicy: ask` override by prompting in non-interactive mode. In non-interactive mode, stop with a clear error when no safe default exists — never guess, never prompt.
