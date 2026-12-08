@@ -203,7 +203,7 @@ vault_target_check() { # label vault-arg
 }
 
 # Options of scripts/atelier-memory parse_opts that consume the next token (#780). Keep in sync; a test diffs it.
-MEM_VALUE_OPTS=" --project --source --title --body --quote --ref --supersedes --by --type --vault "
+MEM_VALUE_OPTS=" --project --source --title --body --quote --ref --supersedes --by --type --category --signature --vault "
 
 analyze_memory() { # args after atelier-memory
   local a sub="" has_dry=0 has_apply=0 end_opts=0 skip_redir=0 take_vault=0 take_val=0 vault_arg="" opaque="${ARGS_OPAQUE:-0}"
@@ -246,13 +246,13 @@ analyze_memory() { # args after atelier-memory
   case "$sub" in *'$'*) expand_cfg "$sub"; sub="$EXP_CFG" ;; esac
   if [ "$opaque" = 1 ]; then
     case "$sub" in
-      list|show|search|brief|path|-h|--help|--version) return 0 ;;
+      list|show|search|brief|lessons|path|-h|--help|--version) return 0 ;;
       import) [ "$has_dry" = 1 ] && return 0 ;;
     esac
     check_write "atelier-memory $sub (arguments not fully visible)"; vault_target_check "atelier-memory $sub (arguments not fully visible)" "$vault_arg"; return 0
   fi
   case "$sub" in
-    list|show|search|brief|path|-h|--help|--version) return 0 ;;
+    list|show|search|brief|lessons|path|-h|--help|--version) return 0 ;;
     render) vault_target_check "atelier-memory render" "$vault_arg" ;;
     verify) [ "$has_apply" = 1 ] || return 0; check_write "atelier-memory verify --apply"; vault_target_check "atelier-memory verify --apply" "$vault_arg" ;;
     import) [ "$has_dry" = 1 ] && return 0; check_write "atelier-memory import"; vault_target_check "atelier-memory import" "$vault_arg" ;;

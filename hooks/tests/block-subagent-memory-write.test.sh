@@ -198,6 +198,12 @@ assert_allow "subagent list"   "sub-1" "implementer" 'atelier-memory list --proj
 assert_allow "subagent show"   "sub-1" "implementer" 'atelier-memory show D-1'
 assert_allow "subagent search" "sub-1" "implementer" 'atelier-memory search foo --project .'
 assert_allow "subagent brief"  "sub-1" "implementer" 'atelier-memory brief --project .'
+assert_allow "subagent lessons (read-only)" "sub-1" "implementer" 'atelier-memory lessons --project .'
+assert_allow "subagent lessons via opaque xargs" "sub-1" "implementer" 'printf x | xargs -n 1 atelier-memory lessons --project .'
+assert_block "subagent learn (write)" "sub-1" "implementer" \
+  'atelier-memory learn --project . --category ci --signature s --title t'
+assert_block "subagent learn via opaque xargs" "sub-1" "implementer" \
+  'printf x | xargs -n 1 atelier-memory learn --project . --category ci --signature s --title t'
 assert_allow "subagent verify" "sub-1" "implementer" 'atelier-memory verify --project .'
 assert_allow "subagent path"   "sub-1" "implementer" 'atelier-memory path'
 assert_allow "subagent render" "sub-1" "implementer" 'atelier-memory render'
@@ -289,7 +295,7 @@ assert_allow "ATELIER_ALLOW_SUBAGENT_MEMORY_WRITE=1 bypasses the vault check" "s
   'ATELIER_ALLOW_SUBAGENT_MEMORY_WRITE=1 atelier-memory render --vault ~/Atelier'
 
 # --- 10. #780: --help/-h/--version as an option VALUE is not a read-only flag ----
-VALUE_OPTS="--project --source --title --body --quote --ref --supersedes --by --type --vault"
+VALUE_OPTS="--project --source --title --body --quote --ref --supersedes --by --category --signature --type --vault"
 for opt in $VALUE_OPTS; do
   for flag in --help -h --version; do
     assert_block "add fact $opt $flag (value, not a read-only flag)" "sub-1" "implementer" \
