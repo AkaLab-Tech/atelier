@@ -597,6 +597,8 @@ Things to know:
 - Only a repository admin or maintainer counts, never the account atelier uses to author or review PRs (or a bot). Atelier reads this live from GitHub. `atelier-size-waiver --kind protected-paths <owner/repo> <PR number>` shows how a PR is currently judged (`valid`, `none`, `stale`, `untrusted` or `ambiguous`). A phrase written by an atelier agent or a bot is ignored and cannot hide your own approval; the output counts such reviews as `skipped_agent=<N>`.
 - This approval and the size waiver are separate. Approving protected files never waives the size limit, and a size waiver never approves protected files. A single review that contains both kinds of phrase is rejected as ambiguous and counts for neither.
 
+With review routing turned on (the `reviewRouting` block in `.atelier.json`; it is off by default), atelier also waits for you on PRs that touch areas it rates high risk. You approve them the same way, with the same phrases; the approval covers only the current head. If atelier cannot rate the PR, it holds instead of merging.
+
 **Residual risk.** Same as for the size waiver: the guarantee rests on atelier's agents not holding your personal GitHub credentials. An agent that pointed `gh` at your personal config (for example `~/.config/gh`) or drove your logged-in Chrome could forge an approval in your name.
 
 ---

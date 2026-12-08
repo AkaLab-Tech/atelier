@@ -155,6 +155,7 @@ A PR is **not auto-mergeable** when any of these is true. Surface each one expli
 - Changes touch `package.json` or `pnpm-lock.yaml`.
 - Changes touch `Dockerfile` or `docker-compose*`.
 - Changes touch `.github/workflows/**`.
+- With `reviewRouting.enabled` on the base branch's `.atelier.json`, paths `atelier-pr-risk` classes `high` hold for the operator's protected-paths approval. Surface them as a blocker; never write the approval phrase yourself.
 - PR exceeds the project's size budget. Default: BOTH `>200 lines` AND `>10 files` after exemptions (tests / lockfiles / migrations). Per-project override via `<project>/.atelier.json`. Run `atelier-pr-size-check --pr <NN> --project <project-root>` to get the post-exemption counts plus suggested slice boundaries — paste the verdict and the helper's `Counted:`/`Exempt:` lines verbatim into your report (never gh's `additions`/`deletions`/`changedFiles`, which are not size numbers) so the `auto-merge` skill and the operator see the exact numbers. The AND-gate matters: either dimension alone is fine; only PRs that breach both axes auto-block. When you flag this, **also emit a `size` finding** (see below) with the slicing suggestion verbatim from the tool — that is what the operator acts on.
 - Human comments are pending (any non-bot comment that has not been resolved).
 - `reviewDecision` already has a `CHANGES_REQUESTED` from a human reviewer that hasn't been re-reviewed.
