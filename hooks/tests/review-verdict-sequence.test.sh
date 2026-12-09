@@ -98,6 +98,18 @@ setup $NEW "" "[$RC_OLD,$RC_NEW]"
 expect "4. second request-changes at new head -> request-changes (exit 1)" \
   "verdict=request-changes" 1
 
+echo "== design reviews do not change plain-mode output =="
+DMARK='<!-- atelier-design-verdict/v1 -->'
+DESIGN_RC="$(MARK="$DMARK" review reviewer-bot $NEW 2026-10-14T15:00:00Z request-changes $NEW | jq --arg m "$DMARK" '.body |= sub("<!-- atelier-reviewer-verdict/v1 -->"; $m)')"
+setup $NEW "" "[$RC_OLD,$APPROVE_NEW,$DESIGN_RC]"
+expect "5. later design request-changes does not change plain approve (exit 0)" \
+  "verdict=approve sha=$NEW" 0
+setup $NEW "" "[$DESIGN_RC]"
+expect "5b. only a design review -> plain none (exit 1)" "verdict=none" 1
+out="$(bash "$HELPER" o/r 7 --design 2>/dev/null)"
+[ "$out" = "verdict=request-changes" ] && pass "5c. --design ignores the correctness approve and reads the design review" \
+  || fail "5c. --design got '$out'"
+
 echo
 echo "passed=$PASS failed=$FAILN"
 [ "$FAILN" -eq 0 ]

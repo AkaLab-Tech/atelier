@@ -2,7 +2,7 @@
 #
 # atelier-review-verdict — read-only resolution of a PR's review verdict (#407a).
 #
-# Usage: atelier-review-verdict <owner/repo> <NN>
+# Usage: atelier-review-verdict <owner/repo> <NN> [--design]
 #
 # Output: exactly one line on stdout.
 #   verdict=approve sha=<40-hex>   v1 verdict review from the reviewer identity, bound to the current head
@@ -26,15 +26,24 @@
 # request-changes; else the reviewer login's APPROVED (not the PR author) -> approved if on the
 # head, stale if on an older commit; otherwise the v1 verdict logic above. A non-null
 # reviewDecision is never overridden.
+#
+# --design: resolve the design verdict instead (#847a). Only COMMENTED reviews by the reviewer
+# login (never the PR author) whose body carries `<!-- atelier-design-verdict/v1 -->` count, with
+# the same Decision / Head / Auto-merge block; valid only when commit.oid == Head == headRefOid;
+# newest wins. Output: verdict=approve sha=<sha> | verdict=request-changes | verdict=stale sha=<sha>
+# | verdict=none. reviewDecision and correctness v1 reviews are ignored in this mode, and design
+# reviews never affect the plain mode.
 # gh reads only; no state is modified.
 
 set -u
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
-[ $# -eq 2 ] || { echo "usage: atelier-review-verdict <owner/repo> <NN>" >&2; exit 2; }
+design=0
+if [ $# -eq 3 ] && [ "$3" = "--design" ]; then design=1; set -- "$1" "$2"; fi
+[ $# -eq 2 ] || { echo "usage: atelier-review-verdict <owner/repo> <NN> [--design]" >&2; exit 2; }
 repo="$1"; pr="$2"
 case "$pr" in ''|*[!0-9]*) echo "atelier-review-verdict: <NN> must be a PR number" >&2; exit 2 ;; esac
 
@@ -52,6 +61,28 @@ login="$(reviewer_login 2>/dev/null)" || fail "cannot resolve reviewer login"
 [ -n "$login" ] || fail "empty reviewer login"
 pr_json="$(gh pr view "$pr" --repo "$repo" --json author,headRefOid,reviewDecision,reviews 2>/dev/null)" \
   || fail "cannot read PR $repo#$pr"
+
+if [ "$design" = 1 ]; then
+  out="$(printf '%s' "$pr_json" | jq -r --arg login "$login" '
+    .headRefOid as $head
+    | (.author.login // "") as $author
+    | ([.reviews[]? | select(.state == "COMMENTED" and (.author.login // "") == $login and ($login != $author)
+        and ((.body // "") | contains("<!-- atelier-design-verdict/v1 -->")))]
+        | sort_by(.submittedAt) | last) as $v
+    | if $v == null then "verdict=none"
+      else
+        ($v.body | capture("Decision: *(?<d>approve|request-changes)\\b").d? // "") as $d
+        | ($v.body | capture("Head: *(?<h>[0-9a-f]{40})").h? // "") as $h
+        | ($v.commit.oid // "") as $c
+        | if $d == "" or $h == "" or $h != $c then "verdict=none"
+          elif $c != $head then "verdict=stale sha=\($c)"
+          elif $d == "approve" then "verdict=approve sha=\($c)"
+          else "verdict=request-changes" end
+      end' 2>/dev/null)" || fail "cannot parse PR JSON"
+  [ -n "$out" ] || fail "empty verdict"
+  printf '%s\n' "$out"
+  case "$out" in "verdict=approve "*) exit 0 ;; *) exit 1 ;; esac
+fi
 
 out="$(printf '%s' "$pr_json" | jq -r --arg login "$login" '
   def v1: (.body // "") | contains("<!-- atelier-reviewer-verdict/v1 -->");
