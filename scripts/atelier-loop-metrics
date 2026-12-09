@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+#
+# atelier-loop-metrics — read-only per-loop throughput metrics for /atelier:status (#848).
+#
+# Usage:
+#   atelier-loop-metrics [--repo OWNER/NAME] [--days N] [--limit N]
+#                        [--author HANDLE] [--reviewer HANDLE]
+#                        [--worktree PATH]... [--project ROOT] [--blocked N]
+#                        [--format text|json]
+#
+# Defaults: --days 14, --limit 50, --format text. --repo defaults to `gh repo view` from cwd;
+# --author / --reviewer default to `gh api user` under $ATELIER_CONFIG_DIR/gh/{author,reviewer}.
+# --worktree (repeatable) lists the in-flight worktrees /status already enumerated; without it,
+# --project ROOT finds them via `git -C ROOT worktree list --porcelain`, falling back to
+# ROOT-worktrees/*. --blocked N is the open `blocked` issue count /status already fetched.
+# Exit: 0 ok · 2 usage / env / gh error. Text output is at most 5 lines.
+#
+# Data sources (nothing else is read; nothing is written; no `gh project`, no board listing, no
+# atelier-project-cache; at most ONE GraphQL call per run):
+#   PR open -> merge (median, p90)  createdAt/mergedAt of merged task/* PRs from ONE
+#                                   `gh pr list --state merged --search "merged:>=DATE"` call.
+#                                   p90 only when >= 5 PRs, otherwise the max is shown.
+#   Auto-merged vs operator         same call. "Auto" = the scripts/atelier-measure-merge-rate
+#                                   conditions (author == atelier-author, an APPROVED review from
+#                                   the reviewer identity, no foreign review/comment actors) plus
+#                                   mergedBy == author and no size-waiver / protected-paths phrase
+#                                   review. Everything else is "operator". The same caveat holds:
+#                                   a nudge that left no GitHub trace is invisible, so the auto
+#                                   count is an upper bound.
+#   Holds by guardrail (INFERRED)   same call, operator-merged PRs only: size-waiver phrase review
+#                                   -> size; protected-paths approval phrase review -> protected
+#                                   /risk; last reviewer verdict request-changes -> reviewer;
+#                                   foreign human comments/reviews -> comments; else unknown.
+#   Review request-changes cycles   same call: reviewer-identity reviews in CHANGES_REQUESTED
+#                                   (approve mode) or carrying the v1 verdict marker with
+#                                   `Decision: request-changes` (verdict mode, the marker
+#                                   scripts/atelier-review-verdict parses).
+#   Attempts N/6, reset y/n         local: count <wt>/.task-log/<ts>-<NN>.md attempt logs per
+#                                   task/* worktree (reset = attempts > 3).
+#   Claim age                       local: first "event":"start" ts (epoch) in
+#                                   <wt>/.task-log/subagents.jsonl, worktree dir mtime fallback.
+#   Blocked count                   passed in by /status via --blocked; not fetched here.
+# No cost / token metric is computed (PLAN.md §11).
+
+set -uo pipefail
+
+REPO=""; DAYS=14; LIMIT=50; AUTHOR=""; REVIEWER=""; PROJECT=""; BLOCKED=""; FORMAT="text"
+WORKTREES=()
+
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
+die() { printf 'atelier-loop-metrics: %s\n' "$1" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo)     REPO="${2:-}"; shift 2 ;;
+    --days)     DAYS="${2:-}"; shift 2 ;;
+    --limit)    LIMIT="${2:-}"; shift 2 ;;
+    --author)   AUTHOR="${2:-}"; shift 2 ;;
+    --reviewer) REVIEWER="${2:-}"; shift 2 ;;
+    --project)  PROJECT="${2:-}"; shift 2 ;;
+    --worktree) WORKTREES+=("${2:-}"); shift 2 ;;
+    --blocked)  BLOCKED="${2:-}"; shift 2 ;;
+    --format)   FORMAT="${2:-}"; shift 2 ;;
+    -h|--help)  usage; exit 0 ;;
+    *)          usage >&2; die "unknown flag $1" ;;
+  esac
+done
+
+case "$DAYS" in ''|*[!0-9]*) die "--days must be a positive integer" ;; esac
+case "$LIMIT" in ''|*[!0-9]*) die "--limit must be a positive integer" ;; esac
+case "$BLOCKED" in ''|*[!0-9]*) [ -z "$BLOCKED" ] || die "--blocked must be an integer" ;; esac
+case "$FORMAT" in text|json) ;; *) die "--format must be text or json" ;; esac
+[ "$DAYS" -ge 1 ] && [ "$LIMIT" -ge 1 ] || die "--days and --limit must be >= 1"
+command -v jq >/dev/null 2>&1 || die "jq not found"
+command -v gh >/dev/null 2>&1 || die "gh not found"
+
+ATELIER_CONFIG_DIR="${ATELIER_CONFIG_DIR:-$HOME/.claude-work}"
+if [ -z "$REPO" ]; then
+  # Parse origin locally: `gh repo view` is a GraphQL call and would be a second one per run.
+  url="$(git remote get-url origin 2>/dev/null || true)"
+  case "$url" in file://*|/*|.*|"") url="" ;; esac   # local paths are not a GitHub repo
+  url="${url%/}"; url="${url%.git}"
+  url="${url#*://}"; url="${url#*@}"; url="${url/://}"
+  name="${url##*/}"; rest="${url%/*}"; owner="${rest##*/}"
+  case "$owner/$name" in
+    */|/*|*[!A-Za-z0-9._/-]*) ;;
+    *) [ "$rest" != "$url" ] && [ "$rest" != "${rest%%/*}" ] && REPO="$owner/$name" ;;
+  esac
+  if [ -z "$REPO" ]; then
+    REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" \
+      || die "could not detect --repo; pass --repo OWNER/NAME"
+  fi
+fi
+[ -n "$AUTHOR" ] || AUTHOR="$(env GH_CONFIG_DIR="$ATELIER_CONFIG_DIR/gh/author" gh api user --jq .login 2>/dev/null)" || true
+[ -n "$REVIEWER" ] || REVIEWER="$(env GH_CONFIG_DIR="$ATELIER_CONFIG_DIR/gh/reviewer" gh api user --jq .login 2>/dev/null)" || true
+[ -n "$AUTHOR" ] && [ -n "$REVIEWER" ] || die "could not resolve --author / --reviewer"
+
+since="$(date -u -d "-$DAYS days" +%Y-%m-%d 2>/dev/null || date -u -v-"${DAYS}"d +%Y-%m-%d)" \
+  || die "cannot compute window start"
+
+prs_json="$(gh pr list --repo "$REPO" --state merged --search "merged:>=$since" --limit "$LIMIT" \
+  --json number,headRefName,author,createdAt,mergedAt,mergedBy,reviews,comments 2>/dev/null)" \
+  || die "gh pr list failed for $REPO"
+
+# Waiver / approval phrases mirror kind_phrases() in scripts/atelier-size-waiver (kept in sync by
+# hand: that script is a high-risk path and is not edited by this helper).
+read -r -d '' METRICS_JQ <<'JQ_EOF' || true
+  def has_phrase($re): ((.state == "COMMENTED" or .state == "APPROVED") and ((.body // "") | test($re; "i")));
+  def v1_rc: ((.body // "") | contains("<!-- atelier-reviewer-verdict/v1 -->")) and ((.body // "") | test("Decision: *request-changes"));
+  def v1_approve: ((.body // "") | contains("<!-- atelier-reviewer-verdict/v1 -->")) and ((.body // "") | test("Decision: *approve"));
+  def is_rc: (.state == "CHANGES_REQUESTED") or v1_rc;
+  def pct($a; $p): if ($a | length) == 0 then null else $a[((($a | length) * $p) | ceil) - 1] end;
+  [ .[] | select(.headRefName | startswith("task/")) ] as $prs
+  | ($prs | map(
+      (.reviews // []) as $rv
+      | ($rv | map(select(has_phrase("waive size|size waiver|exención de tamaño"))) | length > 0) as $size
+      | ($rv | map(select(has_phrase("approve protected paths|apruebo archivos protegidos"))) | length > 0) as $prot
+      | ([ $rv[] | select((.author.login // "") == $reviewer and (.state == "APPROVED" or v1_approve or is_rc)) ] | sort_by(.submittedAt) | last) as $lastrev
+      | ([ $rv[] | select(.state == "COMMENTED" or .state == "CHANGES_REQUESTED") | .author.login // "" | select(. != $author and . != $reviewer) ]
+         + [ (.comments // [])[] | .author.login // "" | select(. != $author and . != $reviewer) ]) as $foreign
+      | ([ $rv[] | select((.author.login // "") == $reviewer and (.state == "APPROVED" or v1_approve)) ] | length) as $appr
+      | ((.author.login // "") == $author and $appr > 0 and ($foreign | length) == 0
+         and (.mergedBy.login // "") == $author and ($size | not) and ($prot | not)) as $auto
+      | { number, auto: $auto,
+          secs: ((.mergedAt | fromdateiso8601) - (.createdAt | fromdateiso8601)),
+          rc: ([ $rv[] | select((.author.login // "") == $reviewer and is_rc) ] | length),
+          hold: (if $auto then null
+                 elif $size then "size"
+                 elif $prot then "protected"
+                 elif $lastrev != null and ($lastrev | is_rc) then "reviewer"
+                 elif ($foreign | length) > 0 then "comments"
+                 else "unknown" end) } )) as $rows
+  | ($rows | map(.secs) | sort) as $s
+  | ($s | length) as $n
+  | { days: $days, prs: $n,
+      median_secs: (if $n == 0 then null elif $n % 2 == 1 then $s[($n - 1) / 2] else (($s[$n / 2 - 1] + $s[$n / 2]) / 2 | floor) end),
+      p90_secs: (if $n >= 5 then pct($s; 0.9) else null end),
+      max_secs: (if $n == 0 then null else $s[-1] end),
+      auto: ($rows | map(select(.auto)) | length),
+      operator: ($rows | map(select(.auto | not)) | length),
+      holds: ($rows | map(.hold | select(. != null)) | group_by(.) | map({key: .[0], value: length}) | from_entries),
+      rc_total: ($rows | map(.rc) | add // 0),
+      rc_prs: ($rows | map(select(.rc > 0)) | length) }
+JQ_EOF
+metrics="$(printf '%s' "$prs_json" | jq -c --arg author "$AUTHOR" --arg reviewer "$REVIEWER" --argjson days "$DAYS" "$METRICS_JQ")" || die "cannot parse PR JSON"
+
+# ---------- in-flight worktrees (local only) ----------
+
+if [ ${#WORKTREES[@]} -eq 0 ] && [ -n "$PROJECT" ]; then
+  while IFS= read -r p; do WORKTREES+=("$p"); done < <(
+    git -C "$PROJECT" worktree list --porcelain 2>/dev/null \
+      | awk '/^worktree /{p=substr($0,10)} /^branch refs\/heads\/task\//{print p}')
+  if [ ${#WORKTREES[@]} -eq 0 ] && [ -d "${PROJECT%/}-worktrees" ]; then
+    for d in "${PROJECT%/}-worktrees"/*/; do [ -d "$d" ] && WORKTREES+=("${d%/}"); done
+  fi
+fi
+
+now="$(date +%s)"
+inflight="[]"
+for wt in "${WORKTREES[@]+"${WORKTREES[@]}"}"; do
+  [ -d "$wt" ] || continue
+  br="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)" || br=""
+  case "$br" in task/*) ;; *) continue ;; esac
+  id="${br#task/}"; id="${id%%-*}"
+  attempts=0
+  for f in "$wt"/.task-log/*-[0-9][0-9].md; do [ -f "$f" ] && attempts=$((attempts + 1)); done
+  claim=""
+  if [ -f "$wt/.task-log/subagents.jsonl" ]; then
+    claim="$(jq -r 'select(.event == "start") | .ts' "$wt/.task-log/subagents.jsonl" 2>/dev/null | head -n 1)"
+  fi
+  case "$claim" in ''|*[!0-9]*)
+    # GNU `stat -f` is filesystem status and exits 0 with non-numeric text, so each form is validated.
+    claim="$(stat -c %Y "$wt" 2>/dev/null || true)"
+    case "$claim" in ''|*[!0-9]*) claim="$(stat -f %m "$wt" 2>/dev/null || true)" ;; esac ;;
+  esac
+  age=null
+  case "$claim" in ''|*[!0-9]*) ;; *) age=$((now - claim)) ;; esac
+  inflight="$(printf '%s' "$inflight" | jq -c --arg id "$id" --argjson a "$attempts" --argjson age "$age" \
+    '. + [{id: $id, attempts: $a, reset: ($a > 3), claim_age_secs: $age}]')"
+done
+
+out="$(printf '%s' "$metrics" | jq -c --argjson inflight "$inflight" --arg blocked "$BLOCKED" \
+  '. + {in_flight: $inflight, blocked: (if $blocked == "" then null else ($blocked | tonumber) end)}')"
+
+if [ "$FORMAT" = json ]; then printf '%s\n' "$out"; exit 0; fi
+
+printf '%s' "$out" | jq -r '
+  def dur: if . == null then "n/a" else
+    (if . >= 86400 then "\(. / 86400 | floor)d\((. % 86400) / 3600 | floor)h"
+     elif . >= 3600 then "\(. / 3600 | floor)h\((. % 3600) / 60 | floor)m"
+     else "\(. / 60 | floor)m" end) end;
+  "▶ Loop metrics (last \(.days) days, \(.prs) task PRs)",
+  (if .prs == 0 then "  no merged task PRs in the window"
+   else
+     "  PR open→merge: median \(.median_secs | dur) · " + (if .p90_secs != null then "p90 \(.p90_secs | dur)" else "max \(.max_secs | dur)" end),
+     "  Auto-merged: \(.auto)/\(.prs) (\(.auto * 100 / .prs | floor)%) · operator: \(.operator)"
+       + (if .operator > 0 then " — " + ([.holds | to_entries[] | "\(.key) \(.value)"] | join(", ")) + " (inferred)" else "" end),
+     "  Review cycles: \((.rc_total / .prs * 10 | round) / 10) request-changes/PR · \(.rc_prs)/\(.prs) PRs had ≥1"
+   end),
+  "  In flight: " + (if (.in_flight | length) == 0 then "none" else
+      ([.in_flight[] | "#\(.id) claimed \(.claim_age_secs | dur) ago, attempts \(.attempts)/6" + (if .reset then " (reset)" else "" end)] | join("; ")) end)
+    + (if .blocked != null then " · blocked: \(.blocked)" else "" end)'
