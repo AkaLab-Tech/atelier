@@ -33,8 +33,8 @@ has "$S" 'atelier-design-verdict/v1' "skill: names the design verdict marker"
 
 # the design block follows the correctness check and precedes guardrail 3
 d=$(grep -nE 'Design review \(second verdict' "$ROOT/$S" | head -1 | cut -d: -f1)
-g3=$(grep -nE '^\*\*Guardrail 3' "$ROOT/$S" | head -1 | cut -d: -f1)
-if [ -n "$d" ] && { [ -z "$g3" ] || [ "$d" -lt "$g3" ]; }; then PASS=$((PASS+1)); echo "  PASS: skill: design block sits within guardrail 2"; else FAILN=$((FAILN+1)); echo "  FAIL: skill: design block placement (d=$d g3=$g3)"; fi
+g3=$(grep -nE '^### 3\.' "$ROOT/$S" | head -1 | cut -d: -f1)
+if [ -n "$d" ] && [ -n "$g3" ] && [ "$d" -lt "$g3" ]; then PASS=$((PASS+1)); echo "  PASS: skill: design block sits within guardrail 2"; else FAILN=$((FAILN+1)); echo "  FAIL: skill: design block placement (d=$d g3=$g3)"; fi
 
 has "$B" 'atelier-reviewer-mode <project-root> --base origin/<base> --design' "babysit: resolves policy via --design"
 has "$B" 'atelier-review-verdict <owner/repo> <NN> --design' "babysit: calls atelier-review-verdict --design"
