@@ -1069,7 +1069,7 @@ scan_script() { # script depth
 # when both layers allow it. Only the per-segment trimming is done in pure bash
 # instead of a sed fork per segment, which does not change the result.
 legacy_strip_message_payload() {
-  local s="$1" sq out pat prev_len flag_pair
+  local s="$1" sq out pat prev_len flag_pair m p
   sq=$'\047'
   local value_any="(\"[^\"]*\"|${sq}[^${sq}]*${sq}|[^[:space:]]*)"
   local value_quoted="(\"[^\"]*\"|${sq}[^${sq}]*${sq})"
@@ -1078,7 +1078,11 @@ legacy_strip_message_payload() {
     pat="(^|[[:space:]])(${flag_pair})(=${value_any}|[[:space:]]+${value_any}|${value_quoted})"
     while [[ "$out" =~ $pat ]]; do
       prev_len=${#out}
-      out="${out/"${BASH_REMATCH[0]}"/ }"
+      # #859: a long literal pattern in ${var/pat/repl} is quadratic in bash 3.2;
+      # prefix-and-slice gives the same result in linear time.
+      m="${BASH_REMATCH[0]}"
+      p="${out%%"$m"*}"
+      out="$p ${out:$((${#p} + ${#m}))}"
       if [ "${#out}" -ge "$prev_len" ]; then
         break
       fi
