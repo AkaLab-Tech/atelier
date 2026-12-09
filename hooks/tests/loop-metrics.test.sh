@@ -266,7 +266,30 @@ eq "5: json is a single line" "1" "$(printf '%s\n' "$IJ" | wc -l | tr -d ' ')"
 # identities and repo resolved through gh when not passed (GH_CONFIG_DIR per identity)
 RJ="$(PATH="$STUBBIN:$PATH" ATELIER_CONFIG_DIR="$TMP/cfg" bash "$HELPER" --format json 2>&1)"
 eq "5: repo/author/reviewer auto-resolved (auto count)" "2" "$(printf '%s' "$RJ" | jq -r .auto 2>/dev/null)"
-has "5: repo detected via gh repo view" "repo view" "$(cat "$STUB_LOG")"
+
+# default /status path: no --repo, origin remote parsed locally, no `repo view` (GraphQL) call
+for u in "https://github.com/acme/widgets.git" "https://github.com/acme/widgets" "git@github.com:acme/widgets.git" "ssh://git@github.com/acme/widgets" "https://github.com/acme/widgets/" "https://x-access-token:tok@github.com/acme/widgets.git" "ssh://git@github.com:22/acme/widgets.git"; do
+  RG="$TMP/repo-$(printf '%s' "$u" | cksum | cut -d' ' -f1)"; mkdir -p "$RG"
+  git -C "$RG" init -q && git -C "$RG" remote add origin "$u"
+  : > "$STUB_LOG"
+  ( cd "$RG" && PATH="$STUBBIN:$PATH" ATELIER_CONFIG_DIR="$TMP/cfg" bash "$HELPER" --format json >/dev/null 2>&1 )
+  has "5: origin $u -> pr list on acme/widgets" "pr list --repo acme/widgets " "$(cat "$STUB_LOG")"
+  eq "5: origin $u -> no gh repo view call" "0" "$(grep -c '^repo view' "$STUB_LOG")"
+  eq "5: origin $u -> exactly one pr list" "1" "$(grep -c '^pr list' "$STUB_LOG")"
+done
+# no origin remote: falls back to gh repo view
+RN="$TMP/repo-noorigin"; mkdir -p "$RN"; git -C "$RN" init -q
+: > "$STUB_LOG"
+( cd "$RN" && PATH="$STUBBIN:$PATH" ATELIER_CONFIG_DIR="$TMP/cfg" bash "$HELPER" --format json >/dev/null 2>&1 )
+has "5: no origin -> falls back to gh repo view" "repo view" "$(cat "$STUB_LOG")"
+# origin that is not a hosted URL (local path, file://, bare host/name): never parsed into a bogus repo, falls back
+for u in "/srv/acme/widgets" "file:///srv/acme/widgets.git" "https://github.com/widgets"; do
+  RL="$TMP/repo-bad-$(printf '%s' "$u" | cksum | cut -d' ' -f1)"; mkdir -p "$RL"
+  git -C "$RL" init -q && git -C "$RL" remote add origin "$u"
+  : > "$STUB_LOG"
+  ( cd "$RL" && PATH="$STUBBIN:$PATH" ATELIER_CONFIG_DIR="$TMP/cfg" bash "$HELPER" --format json >/dev/null 2>&1 )
+  has "5: unparsable origin $u -> falls back to gh repo view" "repo view" "$(cat "$STUB_LOG")"
+done
 
 # ---------------------------------------------------------------------------
 echo "Group 6 — degradation: exit 2 so /status degrades"

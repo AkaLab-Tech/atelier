@@ -76,8 +76,20 @@ command -v gh >/dev/null 2>&1 || die "gh not found"
 
 ATELIER_CONFIG_DIR="${ATELIER_CONFIG_DIR:-$HOME/.claude-work}"
 if [ -z "$REPO" ]; then
-  REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" \
-    || die "could not detect --repo; pass --repo OWNER/NAME"
+  # Parse origin locally: `gh repo view` is a GraphQL call and would be a second one per run.
+  url="$(git remote get-url origin 2>/dev/null || true)"
+  case "$url" in file://*|/*|.*|"") url="" ;; esac   # local paths are not a GitHub repo
+  url="${url%/}"; url="${url%.git}"
+  url="${url#*://}"; url="${url#*@}"; url="${url/://}"
+  name="${url##*/}"; rest="${url%/*}"; owner="${rest##*/}"
+  case "$owner/$name" in
+    */|/*|*[!A-Za-z0-9._/-]*) ;;
+    *) [ "$rest" != "$url" ] && [ "$rest" != "${rest%%/*}" ] && REPO="$owner/$name" ;;
+  esac
+  if [ -z "$REPO" ]; then
+    REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" \
+      || die "could not detect --repo; pass --repo OWNER/NAME"
+  fi
 fi
 [ -n "$AUTHOR" ] || AUTHOR="$(env GH_CONFIG_DIR="$ATELIER_CONFIG_DIR/gh/author" gh api user --jq .login 2>/dev/null)" || true
 [ -n "$REVIEWER" ] || REVIEWER="$(env GH_CONFIG_DIR="$ATELIER_CONFIG_DIR/gh/reviewer" gh api user --jq .login 2>/dev/null)" || true
