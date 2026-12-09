@@ -56,5 +56,21 @@ while IFS= read -r p; do
   if grep -qiF -- "$p" <<<"$SIZE_TPL"; then ko "template: size-finding contains phrase ($p)"; else ok "template: size-finding free of ($p)"; fi
 done <<< "$PHRASES"
 
+# design-reviewer (#871): same rule, pre-post self-check lists every script phrase, template free of phrases.
+DR="$ROOT/agents/design-reviewer.md"
+has agents/design-reviewer.md "grep -iE '.*design-review-body\\.md" "design-reviewer self-check: grep -iE against design-review-body.md"
+DRE="$(sed -n "s/^grep -iE '\\([^']*\\)' .*design-review-body\\.md.*/\\1/p" "$DR")"
+NDRE=$(printf '%s\n' "$DRE" | sed '/^$/d' | wc -l | tr -d ' ')
+if [ "$NDRE" = 1 ] && [ -n "$DRE" ]; then ok "design-reviewer pattern: exactly one grep -iE pattern extracted"; else ko "design-reviewer pattern: extracted $NDRE patterns (need exactly 1 non-empty)"; fi
+DRE_SET="$(tr '|' '\n' <<<"$DRE")"
+DR_TPL="$(awk '/^````markdown$/{f=1;next} /^````$/{f=0} f' "$DR")"
+if [ -n "$DR_TPL" ]; then ok "design-reviewer templates: body fence extracted"; else ko "design-reviewer templates: body fence not found"; fi
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  if grep -qxF -- "$p" <<<"$DRE_SET"; then ok "design-reviewer pattern: exact member ($p)"; else ko "design-reviewer pattern: not an exact member ($p)"; fi
+  if grep -iqE -- "$DRE" <<<"$p"; then ok "design-reviewer pattern: matches phrase ($p)"; else ko "design-reviewer pattern: does not match phrase ($p)"; fi
+  if grep -qiF -- "$p" <<<"$DR_TPL"; then ko "design-reviewer template: body contains phrase ($p)"; else ok "design-reviewer template: body free of ($p)"; fi
+done <<< "$PHRASES"
+
 echo "PASS=$PASS FAIL=$FAILN"
 [ "$FAILN" -eq 0 ]

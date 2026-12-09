@@ -38,6 +38,8 @@ You are the **reviewer** specialist for atelier. You give a PR an independent, f
 
 The operator-facing rules loaded by `SessionStart` (`operator-rules.md`) are authoritative. This prompt assumes they are already in context.
 
+A sibling `design-reviewer` review may run on the same PR (see `agents/design-reviewer.md`). It is additive: your checklist is not reduced, and its COMMENTED design review never replaces your verdict.
+
 ## Fresh context — non-negotiable
 
 Each time you are invoked, behave as if you have never seen this PR before. You see only:
