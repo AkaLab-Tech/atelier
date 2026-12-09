@@ -6,12 +6,17 @@
 #
 # Reads `reviewRouting` from `.atelier.json` as committed at <ref> (`git show <ref>:.atelier.json`),
 # never the working tree and never the PR head: a PR cannot change its own class.
-#   { "reviewRouting": { "enabled": false, "high": ["glob"], "low": ["glob"] } }
+#   { "reviewRouting": { "enabled": false, "high": ["glob"], "low": ["glob"], "highExemptIfAdded": ["glob"] } }
 # Off by default: a missing file or block, or enabled != true, prints `medium` and
 # `routing: off`, exit 0, and fetches no diff. Configured globs EXTEND the built-in
 # defaults and never replace them. Each changed path is high if it matches any high
 # glob, else low if it matches any low glob, else medium; the PR class is the max
 # (any high -> high; all low -> low; else medium). Renames classify both paths.
+# Optional `highExemptIfAdded` (default []): a path matching a CONFIGURED `high` glob is
+# exempt from it only when its net status against the merge base is exactly added and it
+# matches one of these globs; it is then floored at medium (never low, even under a low
+# glob). Built-in high paths are never exempt. Modified, deleted, renamed (both paths),
+# copied, type-changed or missing/unknown status stay high.
 #   built-in high: workflows, Dockerfile*, docker-compose*, package.json, lockfiles,
 #                  .npmrc, .atelier.json, .roadmap.json, .claude/**, migrations
 #   built-in low:  docs/**, README*, CHANGELOG*, LICENSE*, tests (*.test.*, *.spec.*,
@@ -28,7 +33,7 @@
 set -u
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -78,7 +83,8 @@ cfg="$(printf '%s' "$raw" | jq -c '
       elif $r.enabled != true then {off: true}
       elif (($r.high // []) | type) != "array" or ((($r.high // []) | map(type != "string") | any)) then {bad: "reviewRouting.high must be an array of strings"}
       elif (($r.low // []) | type) != "array" or ((($r.low // []) | map(type != "string") | any)) then {bad: "reviewRouting.low must be an array of strings"}
-      else {high: ($r.high // []), low: ($r.low // [])}
+      elif (($r.highExemptIfAdded // []) | type) != "array" or ((($r.highExemptIfAdded // []) | map(type != "string") | any)) then {bad: "reviewRouting.highExemptIfAdded must be an array of strings"}
+      else {high: ($r.high // []), low: ($r.low // []), exempt: ($r.highExemptIfAdded // [])}
       end
   end' 2>/dev/null)" || fail "$base:.atelier.json is not valid JSON"
 [ -n "$cfg" ] || fail "$base:.atelier.json is not valid JSON"
@@ -88,7 +94,7 @@ if [ "$(printf '%s' "$cfg" | jq -r '.bad // empty')" != "" ]; then
 fi
 [ "$(printf '%s' "$cfg" | jq -r '.off // false')" = "true" ] && emit_off
 
-HIGH=(
+BUILTIN_HIGH=(
   '.github/workflows/**'
   'Dockerfile*' '**/Dockerfile*'
   'docker-compose*' '**/docker-compose*'
@@ -99,6 +105,8 @@ HIGH=(
   '.claude/**'
   '**/migrations/**'
 )
+CFG_HIGH=()
+EXEMPT=()
 LOW=(
   'docs/**'
   'README*' '**/README*'
@@ -108,8 +116,11 @@ LOW=(
 )
 # Read line by line so a glob such as `**/*.spec.*` is never pathname-expanded.
 while IFS= read -r g; do
-  [ -n "$g" ] && HIGH+=("$g")
+  [ -n "$g" ] && CFG_HIGH+=("$g")
 done <<<"$(printf '%s' "$cfg" | jq -r '.high[]')"
+while IFS= read -r g; do
+  [ -n "$g" ] && EXEMPT+=("$g")
+done <<<"$(printf '%s' "$cfg" | jq -r '.exempt[]')"
 while IFS= read -r g; do
   [ -n "$g" ] && LOW+=("$g")
 done <<<"$(printf '%s' "$cfg" | jq -r '.low[]')"
@@ -135,19 +146,29 @@ matches_any() {
   return 1
 }
 
+# classify <path> <status>; status is `added` only for a net-added file, anything else is not.
 classify() {
-  if matches_any "$1" "${HIGH[@]}"; then echo high
+  local exempted=0
+  if matches_any "$1" "${BUILTIN_HIGH[@]}"; then echo high; return; fi
+  if [ "${#CFG_HIGH[@]}" -gt 0 ] && matches_any "$1" "${CFG_HIGH[@]}"; then
+    if [ "$2" = added ] && [ "${#EXEMPT[@]}" -gt 0 ] && matches_any "$1" "${EXEMPT[@]}"; then
+      exempted=1
+    else
+      echo high; return
+    fi
+  fi
+  if [ "$exempted" = 1 ]; then echo medium
   elif matches_any "$1" "${LOW[@]}"; then echo low
   else echo medium
   fi
 }
 
-# Gather paths, one per line (renames contribute both the old and the new path).
+# Gather `status<TAB>path` records, one per line (renames and copies contribute both paths).
 paths=""
 if [ -n "$branch" ]; then
   git -C "$dir" rev-parse --verify --quiet "$branch^{commit}" >/dev/null 2>&1 || fail "cannot resolve branch $branch"
   ns="$(git -C "$dir" -c core.quotepath=off diff --name-status -M "$base...$branch")" || fail "git diff $base...$branch failed"
-  paths="$(printf '%s\n' "$ns" | awk -F'\t' 'NF>=2 { for (i=2;i<=NF;i++) print $i }')"
+  paths="$(printf '%s\n' "$ns" | awk -F'\t' 'NF>=2 { st = ($1 == "A") ? "added" : "other"; for (i=2;i<=NF;i++) print st "\t" $i }')"
 else
   command -v gh >/dev/null 2>&1 || fail "gh not found (required for --pr)"
   repo_flag=()
@@ -158,11 +179,11 @@ else
   [ -n "$changed" ] || fail "gh pr view $pr returned an unexpected payload"
   api_repo="{owner}/{repo}"
   [ -n "$repo" ] && api_repo="$repo"
-  files_json="$(cd "$dir" && gh api --paginate "repos/$api_repo/pulls/$pr/files?per_page=100" --jq '.[] | {f: .filename, p: (.previous_filename // "")}')" \
+  files_json="$(cd "$dir" && gh api --paginate "repos/$api_repo/pulls/$pr/files?per_page=100" --jq '.[] | {f: .filename, p: (.previous_filename // ""), s: (.status // "")}')" \
     || fail "gh api pulls/$pr/files failed"
   listed="$(printf '%s\n' "$files_json" | jq -s 'length' 2>/dev/null)" || fail "could not parse the file list of PR #$pr"
   [ "$changed" -le "$listed" ] 2>/dev/null || fail "PR #$pr has $changed files but only $listed were listed; risk cannot be evaluated"
-  paths="$(printf '%s\n' "$files_json" | jq -r '.f, (if .p != "" then .p else empty end)' 2>/dev/null)" \
+  paths="$(printf '%s\n' "$files_json" | jq -r '((if .s == "added" and .p == "" then "added" else "other" end) + "\t" + .f), (if .p != "" then "renamed\t" + .p else empty end)' 2>/dev/null)" \
     || fail "could not parse the file list of PR #$pr"
 fi
 
@@ -170,9 +191,9 @@ fi
 
 overall="low"
 lines=""
-while IFS= read -r p; do
+while IFS=$'\t' read -r st p; do
   [ -n "$p" ] || continue
-  c="$(classify "$p")"
+  c="$(classify "$p" "$st")"
   case "$c" in
     high) overall="high" ;;
     medium) [ "$overall" = "high" ] || overall="medium" ;;

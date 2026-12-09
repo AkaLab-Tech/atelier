@@ -11,6 +11,10 @@
 #   4 — behaviour: in a throwaway git repo whose base commit carries this
 #       config, one sample file per high-risk entry classifies `high`, and a
 #       docs-only change does not.
+#   5 — #878: `reviewRouting.highExemptIfAdded` is exactly ["hooks/tests/**"];
+#       against the real config a newly ADDED hooks/tests/ file is floored at
+#       `medium` (not high, not low), while a modified or deleted existing one,
+#       and an added hooks/foo.sh, stay `high`.
 #
 # Hermetic: reads committed files plus one `mktemp -d` repo removed by an EXIT
 # trap. No network, no `gh`.
@@ -78,6 +82,8 @@ git -C "$repo" config user.name t
 git -C "$repo" config commit.gpgsign false
 cp "$ATELIER_JSON" "$repo/.atelier.json"
 printf 'x\n' >"$repo/README.md"
+mkdir -p "$repo/hooks/tests"
+printf 'old\n' >"$repo/hooks/tests/x.test.sh"
 git -C "$repo" add -A
 git -C "$repo" commit -q -m base
 git -C "$repo" branch -M main
@@ -110,6 +116,46 @@ if [ "$got" = "low" ]; then
   pass "docs/quickstart.md is not high (low)"
 else
   fail "docs/quickstart.md classified '$got', expected low"
+fi
+
+echo "== 5: highExemptIfAdded (#878) =="
+exempt="$(jq -c '.reviewRouting.highExemptIfAdded' "$ATELIER_JSON" 2>/dev/null)"
+if [ "$exempt" = '["hooks/tests/**"]' ]; then
+  pass "highExemptIfAdded is [\"hooks/tests/**\"]"
+else
+  fail "highExemptIfAdded is '$exempt', expected [\"hooks/tests/**\"]"
+fi
+
+got="$(classify_branch addtest hooks/tests/new.test.sh)"
+if [ "$got" = "medium" ]; then
+  pass "added hooks/tests/new.test.sh classifies medium"
+else
+  fail "added hooks/tests/new.test.sh classified '$got', expected medium"
+fi
+
+got="$(classify_branch modtest hooks/tests/x.test.sh)"
+if [ "$got" = "high" ]; then
+  pass "modified existing hooks/tests/x.test.sh classifies high"
+else
+  fail "modified existing hooks/tests/x.test.sh classified '$got', expected high"
+fi
+
+git -C "$repo" checkout -q -b deltest main
+git -C "$repo" rm -q hooks/tests/x.test.sh
+git -C "$repo" commit -q -m "delete x.test.sh"
+got="$("$RISK" "$repo" --base main --branch deltest 2>/dev/null | head -n 1)"
+git -C "$repo" checkout -q main
+if [ "$got" = "high" ]; then
+  pass "deleted existing hooks/tests/x.test.sh classifies high"
+else
+  fail "deleted existing hooks/tests/x.test.sh classified '$got', expected high"
+fi
+
+got="$(classify_branch addhook hooks/foo2.sh)"
+if [ "$got" = "high" ]; then
+  pass "added hooks/foo2.sh classifies high"
+else
+  fail "added hooks/foo2.sh classified '$got', expected high"
 fi
 
 echo

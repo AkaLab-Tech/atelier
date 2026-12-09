@@ -35,7 +35,7 @@
     "pollIntervalSeconds": 15
   },
   "reviewRouting": {
-    "_comment": "Risk routing for this repo (#852, dogfooding #849-#851, #861). Enabled: atelier-pr-risk classifies each PR low / medium / high from its changed paths; a high PR is held by auto-merge guardrail 4 for an operator look and the reviewer reviews it deeper. Read from the BASE branch (origin/<base>), never the PR head, so a PR cannot loosen its own routing. `high` only ADDS paths to guardrail 4; it never relaxes any guardrail. `low` stays at the built-in defaults.",
+    "_comment": "Risk routing for this repo (#852, dogfooding #849-#851, #861). Enabled: atelier-pr-risk classifies each PR low / medium / high from its changed paths; a high PR is held by auto-merge guardrail 4 for an operator look and the reviewer reviews it deeper. Read from the BASE branch (origin/<base>), never the PR head, so a PR cannot loosen its own routing. `high` only ADDS paths to guardrail 4; it never relaxes any guardrail. `low` stays at the built-in defaults. `highExemptIfAdded` exempts only files newly ADDED under hooks/tests/ from the `high` list (floored at medium); modified, deleted or renamed ones stay high, and built-in high paths are never exempt.",
     "enabled": true,
     "high": [
       "hooks/**",
@@ -48,7 +48,8 @@
       "scripts/atelier-review-verdict",
       "agents/reviewer.md",
       ".atelier.json"
-    ]
+    ],
+    "highExemptIfAdded": ["hooks/tests/**"]
   },
   "reviewFix": {
     "_comment": "Bounded automated review-fix loop (#24). When `enabled: true`, a `reviewer` → `request-changes` verdict automatically re-dispatches `implementer` (and `tester` when coverage is implicated) on the same worktree/branch, re-pushes, and re-runs `reviewer` — up to `maxCycles` times — before escalating to the operator. Set `enabled: false` to revert to today's surface-and-stop terminal: findings are surfaced immediately and the PR is left open for manual follow-up. Only code-addressable findings (correctness / test coverage / code quality / security) drive the loop; structural findings (scope alignment, oversize, missing dependency justification, pending human comments) route to their existing handlers or escalate directly without consuming a cycle. Absent block → built-in defaults (`enabled: true`, `maxCycles: 2`).",
