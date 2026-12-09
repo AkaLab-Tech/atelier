@@ -234,6 +234,23 @@ has "4: text in-flight reset marker" "attempts 4/6 (reset)" "$IT"
 has "4: text carries blocked count" "blocked: 3" "$IT"
 has "4: no worktrees -> none" "In flight: none" "$(run)"
 
+# GNU-style stat shim: `-f` prints filesystem-status text (exit 0), `-c %Y` prints the mtime.
+GNUBIN="$TMP/gnubin"; mkdir -p "$GNUBIN"
+REALSTAT="$(command -v stat)"
+cat > "$GNUBIN/stat" <<EOF
+#!/bin/bash
+case "\$1" in
+  -f) printf '  File: "%s"\n    ID: 0 Namelen: 255 Type: ext2/ext3\n' "\$2"; exit 0 ;;
+  -c) "$REALSTAT" -c %Y "\$3" 2>/dev/null || "$REALSTAT" -f %m "\$3" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$GNUBIN/stat"
+GJ="$(PATH="$GNUBIN:$STUBBIN:$PATH" bash "$HELPER" --repo acme/widgets --author bot-a --reviewer bot-r --format json --worktree "$WT2")"
+gage="$(printf '%s' "$GJ" | jq -r '.in_flight[0].claim_age_secs')"
+if [ "$gage" != null ] && [ "$gage" -ge 172000 ]; then pass "4: GNU-style stat shim still yields claim age (got $gage)"
+else fail "4: GNU stat shim expected >= 172000, got $gage"; fi
+
 # ---------------------------------------------------------------------------
 echo "Group 5 — blocked, line cap, json, identity resolution"
 # ---------------------------------------------------------------------------

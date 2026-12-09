@@ -13,7 +13,7 @@
 # --worktree (repeatable) lists the in-flight worktrees /status already enumerated; without it,
 # --project ROOT finds them via `git -C ROOT worktree list --porcelain`, falling back to
 # ROOT-worktrees/*. --blocked N is the open `blocked` issue count /status already fetched.
-# Exit: 0 ok · 2 usage / env / gh error. Text output is at most 4 lines.
+# Exit: 0 ok · 2 usage / env / gh error. Text output is at most 5 lines.
 #
 # Data sources (nothing else is read; nothing is written; no `gh project`, no board listing, no
 # atelier-project-cache; at most ONE GraphQL call per run):
@@ -156,7 +156,11 @@ for wt in "${WORKTREES[@]+"${WORKTREES[@]}"}"; do
   if [ -f "$wt/.task-log/subagents.jsonl" ]; then
     claim="$(jq -r 'select(.event == "start") | .ts' "$wt/.task-log/subagents.jsonl" 2>/dev/null | head -n 1)"
   fi
-  case "$claim" in ''|*[!0-9]*) claim="$(stat -f %m "$wt" 2>/dev/null || stat -c %Y "$wt" 2>/dev/null || echo "")" ;; esac
+  case "$claim" in ''|*[!0-9]*)
+    # GNU `stat -f` is filesystem status and exits 0 with non-numeric text, so each form is validated.
+    claim="$(stat -c %Y "$wt" 2>/dev/null || true)"
+    case "$claim" in ''|*[!0-9]*) claim="$(stat -f %m "$wt" 2>/dev/null || true)" ;; esac ;;
+  esac
   age=null
   case "$claim" in ''|*[!0-9]*) ;; *) age=$((now - claim)) ;; esac
   inflight="$(printf '%s' "$inflight" | jq -c --arg id "$id" --argjson a "$attempts" --argjson age "$age" \
