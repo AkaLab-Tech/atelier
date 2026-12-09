@@ -78,6 +78,32 @@ run_case "unparseable JSON -> exit 2" '{not json' 'invalid-mode:unparseable' 2
 run_case "non-object top level -> exit 2" '[1,2]' 'invalid-mode:{"malformed":[1,2]}' 2
 run_case "non-object autoMerge -> exit 2" '{"autoMerge":"yes"}' 'invalid-mode:{"malformed":"yes"}' 2
 
+# run_design <label> <base-content|-> <expected-stdout> <expected-exit>
+run_design() {
+  local label="$1" content="$2" want="$3" wantrc="$4" out rc
+  set_base "$content"
+  out="$("$HELPER" "$REPO" --base origin/main --design 2>/dev/null)"; rc=$?
+  if [ "$out" = "$want" ] && [ "$rc" = "$wantrc" ]; then pass "$label"
+  else fail "$label — got '$out' rc=$rc, want '$want' rc=$wantrc"; fi
+}
+
+echo "== --design (designReview policy) =="
+run_design "design: absent .atelier.json -> off" "-" "off" 0
+run_design "design: absent autoMerge block -> off" '{"other":1}' "off" 0
+run_design "design: absent field -> off" '{"autoMerge":{"reviewerApprovalMode":"verdict"}}' "off" 0
+run_design "design: off" '{"autoMerge":{"designReview":"off"}}' "off" 0
+run_design "design: high" '{"autoMerge":{"designReview":"high"}}' "high" 0
+run_design "design: medium" '{"autoMerge":{"designReview":"medium"}}' "medium" 0
+run_design "design: always" '{"autoMerge":{"designReview":"always"}}' "always" 0
+run_design "design: garbage -> invalid-mode, exit 2" '{"autoMerge":{"designReview":"bogus"}}' 'invalid-mode:"bogus"' 2
+run_design "design: reviewer mode value is invalid here" '{"autoMerge":{"designReview":"verdict"}}' 'invalid-mode:"verdict"' 2
+run_design "design: number -> exit 2" '{"autoMerge":{"designReview":5}}' 'invalid-mode:5' 2
+run_design "design: unparseable JSON -> exit 2" '{not json' 'invalid-mode:unparseable' 2
+run_case "plain mode ignores designReview" '{"autoMerge":{"designReview":"always"}}' "approve" 0
+set_base '{"autoMerge":{"designReview":"always"}}'
+out="$("$HELPER" "$REPO" --design --base origin/main 2>/dev/null)"
+[ "$out" = "always" ] && pass "design: flag order is free" || fail "design: flag order — got '$out'"
+
 echo "== base wins over head =="
 set_base '{"autoMerge":{"reviewerApprovalMode":"verdict"}}'
 # Head commit relaxes the mode, and so does the working tree.

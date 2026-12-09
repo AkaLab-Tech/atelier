@@ -2,7 +2,7 @@
 #
 # atelier-reviewer-mode — read-only resolution of autoMerge.reviewerApprovalMode from the BASE (#459).
 #
-# Usage: atelier-reviewer-mode <project-dir> --base <ref>
+# Usage: atelier-reviewer-mode <project-dir> --base <ref> [--design]
 #
 # Reads `.atelier.json` as committed at <ref> (`git show <ref>:.atelier.json`), never the
 # working tree and never the reviewed PR head: a PR cannot relax its own review, and a mode
@@ -11,22 +11,26 @@
 #   verdict | approve | advisory   the configured mode; a missing file, block or field -> approve
 #   invalid-mode:<value>           any other value, a non-string, or unparseable JSON
 # Exit: 0 resolved · 2 invalid-mode, error or usage (never a pass).
+# --design: resolve autoMerge.designReview instead (#847a), same base-commit mechanism.
+#   off | high | medium | always   the configured policy; a missing file, block or field -> off
+#   invalid-mode:<value>           any other value, a non-string, or unparseable JSON
 # Reads only; no state is modified.
 
 set -u
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
-usage() { echo "usage: atelier-reviewer-mode <project-dir> --base <ref>" >&2; exit 2; }
+usage() { echo "usage: atelier-reviewer-mode <project-dir> --base <ref> [--design]" >&2; exit 2; }
 fail() { echo "atelier-reviewer-mode: $1" >&2; exit 2; }
 
-dir=""; base=""
+dir=""; base=""; design=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) [ $# -ge 2 ] || usage; base="$2"; shift 2 ;;
+    --design) design=1; shift ;;
     -*) usage ;;
     *) [ -z "$dir" ] || usage; dir="$1"; shift ;;
   esac
@@ -36,23 +40,29 @@ done
 command -v jq >/dev/null 2>&1 || fail "jq not found"
 git -C "$dir" rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1 || fail "cannot resolve base ref $base"
 
+field="reviewerApprovalMode"; absent="approve"
+if [ "$design" = 1 ]; then field="designReview"; absent="off"; fi
+
 if ! raw="$(git -C "$dir" show "$base:.atelier.json" 2>/dev/null)"; then
-  echo "approve"
+  echo "$absent"
   exit 0
 fi
 
-if ! mode="$(printf '%s' "$raw" | jq -c '
+if ! mode="$(printf '%s' "$raw" | jq -c --arg f "$field" '
   if type != "object" then {malformed: .}
-  else (.autoMerge // null) | if . == null then null elif type != "object" then {malformed: .} else (.reviewerApprovalMode // null) end
+  else (.autoMerge // null) | if . == null then null elif type != "object" then {malformed: .} else (.[$f] // null) end
   end' 2>/dev/null)"; then
   echo "invalid-mode:unparseable"
   exit 2
 fi
 
 case "$mode" in
-  null) echo "approve" ;;
-  '"verdict"') echo "verdict" ;;
-  '"approve"') echo "approve" ;;
-  '"advisory"') echo "advisory" ;;
+  null) echo "$absent" ;;
+  '"verdict"') [ "$design" = 1 ] && { echo "invalid-mode:$mode"; exit 2; }; echo "verdict" ;;
+  '"approve"') [ "$design" = 1 ] && { echo "invalid-mode:$mode"; exit 2; }; echo "approve" ;;
+  '"advisory"') [ "$design" = 1 ] && { echo "invalid-mode:$mode"; exit 2; }; echo "advisory" ;;
+  '"off"'|'"high"'|'"medium"'|'"always"')
+    [ "$design" = 1 ] || { echo "invalid-mode:$mode"; exit 2; }
+    mode="${mode#\"}"; echo "${mode%\"}" ;;
   *) echo "invalid-mode:$mode"; exit 2 ;;
 esac
