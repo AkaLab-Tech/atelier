@@ -7,7 +7,7 @@
 # Assertion groups:
 #   1 — `.atelier.json` parses.
 #   2 — `reviewRouting.enabled` is true.
-#   3 — every one of the 10 agreed paths is in `reviewRouting.high`.
+#   3 — every one of the 11 agreed paths (10 + #873 agents/design-reviewer.md) is in `reviewRouting.high`.
 #   4 — behaviour: in a throwaway git repo whose base commit carries this
 #       config, one sample file per high-risk entry classifies `high`, and a
 #       docs-only change does not.
@@ -46,6 +46,7 @@ cases=(
   'scripts/atelier-size-waiver|scripts/atelier-size-waiver'
   'scripts/atelier-review-verdict|scripts/atelier-review-verdict'
   'agents/reviewer.md|agents/reviewer.md'
+  'agents/design-reviewer.md|agents/design-reviewer.md'
   '.atelier.json|.atelier.json'
 )
 
@@ -64,7 +65,7 @@ else
   fail "reviewRouting.enabled is '$enabled', expected true"
 fi
 
-echo "== 3: the 10 agreed high-risk paths are listed =="
+echo "== 3: the 11 agreed high-risk paths are listed =="
 for c in "${cases[@]}"; do
   entry="${c%%|*}"
   if jq -e --arg e "$entry" '(.reviewRouting.high // []) | index($e) != null' "$ATELIER_JSON" >/dev/null 2>&1; then
@@ -156,6 +157,20 @@ if [ "$got" = "high" ]; then
   pass "added hooks/foo2.sh classifies high"
 else
   fail "added hooks/foo2.sh classified '$got', expected high"
+fi
+
+echo "== 6: #873 autoMerge.designReview =="
+dr="$(jq -r '.autoMerge.designReview // "absent"' "$ATELIER_JSON" 2>/dev/null)"
+if [ "$dr" = "high" ]; then
+  pass "autoMerge.designReview is \"high\""
+else
+  fail "autoMerge.designReview is '$dr', expected \"high\""
+fi
+rm_=$(jq -r '.autoMerge.reviewerApprovalMode // "absent"' "$ATELIER_JSON" 2>/dev/null)
+if [ "$rm_" = "approve" ]; then
+  pass "autoMerge.reviewerApprovalMode stays \"approve\""
+else
+  fail "autoMerge.reviewerApprovalMode is '$rm_', expected \"approve\""
 fi
 
 echo

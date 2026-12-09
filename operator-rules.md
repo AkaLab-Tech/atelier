@@ -97,7 +97,11 @@ Auto-merge **only** when:
 
 1. CI is green, **and**
 2. The independent `reviewer` agent (Opus, fresh context) approves per its
-   checklist.
+   checklist, **and**, when `autoMerge.designReview` (`off` default | `high` |
+   `medium` | `always`) requires it for the PR's risk class, the `design-reviewer`
+   agent's head-sha-bound design verdict is `approve` on the same sha. The design
+   verdict only adds a hold; a size waiver or protected-paths approval never
+   stands in for it.
 
 **Never auto-merge** — fall back to the human operator — when any of the
 following applies:
