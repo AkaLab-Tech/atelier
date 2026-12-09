@@ -140,6 +140,21 @@ chk "$OSC" 'name cross-reviewer conflict when the `[correctness]` and `[design]`
 NEVER="$(grep -F -- '- **Never** feed prior reviewer findings to the `reviewer` agent' "$ORCH" | head -n1)"
 chk "$NEVER" 'The same holds for `design-reviewer`, and neither reviewer ever receives the other'"'"'s findings.' "never-rule covers design-reviewer and cross findings"
 
+# --- Refused design-reviewer dispatch (hook-changed-input, classifier) ------
+REISSUE="$(grep -F -- 'a hook changed this call'"'"'s input`: re-issue the call **once**' "$ORCH" | head -n1)"
+chk "$REISSUE" '`reviewer` or `design-reviewer` is refused with text containing' "re-issue bullet lists design-reviewer"
+chk "$REISSUE" 'In a parallel `reviewer` + `design-reviewer` pair, each refused call is re-issued once on its own; the accepted one is not re-dispatched.' "parallel pair: each refused call re-issued once, accepted one not re-dispatched"
+chk "$REISSUE" 'never a second automatic re-issue' "re-issue is never repeated"
+
+SECOND="$(grep -F -- 'is refused again with text containing' "$ORCH" | head -n1)"
+chk "$SECOND" '`reviewer` or `design-reviewer` is refused again' "second-refusal bullet lists design-reviewer"
+chk "$SECOND" '**terminal held state** — budget-exempt' "second refusal is a budget-exempt terminal hold"
+chk "$SECOND" 'held: <specialist> dispatch refused — plugin hook <plugin_key> rewrites Agent input (hook-changed-input) — <task-id>' "second refusal surfaces the exact held message"
+
+CLASSIFIER="$(grep -F -- 'When the classifier blocks a dispatch' "$ORCH" | head -n1)"
+chk "$CLASSIFIER" 'a denied `reviewer` / `design-reviewer` / `auto-merge` dispatch' "classifier-denied rule covers design-reviewer dispatch"
+chk "$CLASSIFIER" 'return `held` with the PR number, head sha and the denial tag verbatim' "classifier-denied dispatch returns held with the tag"
+
 echo ""
 if [ "$fails" -eq 0 ]; then
   echo "orchestrator-design-review (#872): all assertions passed."
