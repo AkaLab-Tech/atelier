@@ -431,6 +431,7 @@ if jq -e . "$tpl" >/dev/null 2>&1; then pass "template is valid JSON"; else fail
 assert_eq "template reviewRouting.enabled is false" "false" "$(jq -r '.reviewRouting.enabled' "$tpl")"
 assert_eq "template reviewRouting.high is []" "[]" "$(jq -c '.reviewRouting.high' "$tpl")"
 assert_eq "template reviewRouting.low is []" "[]" "$(jq -c '.reviewRouting.low' "$tpl")"
+assert_eq "template reviewRouting.highExemptIfAdded is []" "[]" "$(jq -c '.reviewRouting.highExemptIfAdded' "$tpl")"
 
 echo
 if [ "$fails" -eq 0 ]; then echo "ALL PASS"; exit 0; fi

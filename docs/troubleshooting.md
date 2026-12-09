@@ -321,6 +321,8 @@ When `atelier-worktree-create` provisions a task worktree, it copies only the en
 
 **How to check:** From the project root run `atelier-pr-risk . --base origin/<base> --pr <N> --repo <owner/repo>`. Line 1 is the PR class (`low`, `medium` or `high`), followed by one `<class>\t<path>` line per changed file, so the `high` lines name the paths that caused the hold. `routing: off` means routing is not enabled on the base. An exit code of 2 (with `high` on line 1) is a classification error, and the reason is on stderr.
 
+A project can list globs in `reviewRouting.highExemptIfAdded`; a newly added file under one of them is rated `medium`, but a modified, deleted or renamed file under it (or its old path) still holds.
+
 **Fix:** Read the PR, then do one of these. Post a PR **review** (not a plain comment) from an admin or maintainer account that starts with `approve protected paths — <reason>`; a push after the approval makes it stale, so approve again. Or merge by hand (`gh pr merge <N> --squash --delete-branch`). Or, if the path should not count as high-risk, change `reviewRouting.high` in a separate PR. For `risk classification unavailable`, fix the cause the message names (fetch the base, repair `.atelier.json`) and let auto-merge re-evaluate.
 
 ### PR held with `held: CI not reported yet` on a base with no CI for PRs

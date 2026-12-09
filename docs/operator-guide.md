@@ -627,7 +627,9 @@ What changes once it is on:
 - The rules are read from the base branch (`origin/<base>`), never from the PR itself, so a PR cannot loosen its own routing. Routing only adds holds; it never relaxes the size limit, the protected-paths approval or any other guardrail, and the size waiver stays separate.
 - If atelier cannot classify the PR, or cannot read the routing state, it holds the PR instead of merging. See [PR held as high-risk](troubleshooting.md#pr-held-as-high-risk-risk-routing).
 
-atelier uses this on its own repo. Its high-risk list is `hooks/**`, `templates/settings.template.json`, `install.sh`, `bootstrap.sh`, `skills/auto-merge/**`, `scripts/atelier-pr-size-check`, `scripts/atelier-size-waiver`, `scripts/atelier-review-verdict`, `agents/reviewer.md` and `.atelier.json`.
+Optionally, `highExemptIfAdded` (a list of globs, default empty) exempts newly added files from a high glob you configured: a file that is added (not modified, deleted, renamed or copied) and matches one of these globs is not held for matching your `high` list, but it is never rated below `medium`. Built-in high paths such as `package.json` or `.npmrc` are never exempt.
+
+atelier uses this on its own repo. Its high-risk list is `hooks/**`, `templates/settings.template.json`, `install.sh`, `bootstrap.sh`, `skills/auto-merge/**`, `scripts/atelier-pr-size-check`, `scripts/atelier-size-waiver`, `scripts/atelier-review-verdict`, `agents/reviewer.md` and `.atelier.json`. It sets `highExemptIfAdded` to `hooks/tests/**`, so a PR that only adds new test files there is rated `medium`; modifying, deleting or renaming an existing test still counts as high.
 
 ---
 
