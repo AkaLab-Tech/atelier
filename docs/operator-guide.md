@@ -582,7 +582,11 @@ Things to know:
 
 ## Approving protected files
 
-atelier never merges on its own a pull request that touches `package.json`, a lockfile, a `Dockerfile`, `docker-compose*` or `.github/workflows/**`. (A `package.json` change that only bumps the `"version"` number needs no approval; any other `package.json` change and any lockfile change does.) If you have read such a PR and are happy for it to merge automatically, say so on the PR itself, with no command line:
+atelier never merges on its own a pull request that touches `package.json`, a lockfile, a `Dockerfile`, `docker-compose*` or `.github/workflows/**`. (A `package.json` change that only bumps the `"version"` number needs no approval; any other `package.json` change and any lockfile change does.) If you have read such a PR and are happy for it to merge automatically, there are two ways to say so.
+
+**Easiest: answer the selector.** In an interactive session, when `/atelier:babysit-prs`, `/atelier:next-task` or `/atelier:resume-task` finds a PR held only because of protected files, atelier asks you in the chat: "Approve the protected paths of <repo>#<PR> (N)?", listing every held path, with a "Yes, approve these protected paths" option and a "No" option. Only the affirmative option counts; "No" or a typed "Other" answer approves nothing. The answer covers exactly the listed paths at the current commit: a new commit on the PR, or a change in the list of held paths, needs a new answer (atelier asks again on the next run). It only approves protected files and never waives the size limit; if the PR is also oversize, both questions are asked together. atelier never asks in unattended runs (`--yes`) or from a sub-agent. To turn the selector off or narrow it, set `autoMerge.protectedPathsSelector` in `.atelier.json` on the base branch: `"all"` (default), `"risk-only"` (asked only for PRs held for high-risk areas, never when a package, lockfile, Docker or workflow file is held) or `"off"` (the review below is then the only way).
+
+**Alternative: a review on GitHub**, with no command line:
 
 1. Open the PR on GitHub and go to **Files changed**.
 2. Click **Review changes**, choose **Comment** (or **Approve**), and write a line that starts with the approval phrase and gives a reason, for example: `approve protected paths — reviewed the dependency bump`.
@@ -594,12 +598,12 @@ Things to know:
 
 - It must be a **review**. A plain comment in the PR conversation does **not** count, and it would hold the PR as a pending human comment.
 - One approval covers one head commit. Any later push to the PR voids it and you need to approve again.
-- Only a repository admin or maintainer counts, never the account atelier uses to author or review PRs (or a bot). Atelier reads this live from GitHub. `atelier-size-waiver --kind protected-paths <owner/repo> <PR number>` shows how a PR is currently judged (`valid`, `none`, `stale`, `untrusted` or `ambiguous`). A phrase written by an atelier agent or a bot is ignored and cannot hide your own approval; the output counts such reviews as `skipped_agent=<N>`.
+- Only a repository admin or maintainer counts, never the account atelier uses to author or review PRs (or a bot). Atelier reads this live from GitHub. `atelier-size-waiver --kind protected-paths <owner/repo> <PR number>` shows how a PR is currently judged (`valid`, `none`, `stale`, `untrusted` or `ambiguous`). A phrase written by an atelier agent or a bot is ignored and cannot hide your own approval; the output counts such reviews as `skipped_agent=<N>`. Every result line carries `source=review` or `source=selector`, telling you which path produced the result; the review is evaluated first.
 - This approval and the size waiver are separate. Approving protected files never waives the size limit, and a size waiver never approves protected files. A single review that contains both kinds of phrase is rejected as ambiguous and counts for neither.
 
 With review routing turned on (the `reviewRouting` block in `.atelier.json`; it is off by default), atelier also waits for you on PRs that touch areas it rates high risk. You approve them the same way, with the same phrases; the approval covers only the current head. If atelier cannot rate the PR, it holds instead of merging.
 
-**Residual risk.** Same as for the size waiver: the guarantee rests on atelier's agents not holding your personal GitHub credentials. An agent that pointed `gh` at your personal config (for example `~/.config/gh`) or drove your logged-in Chrome could forge an approval in your name.
+**Residual risk.** Same as for the size waiver: the guarantee rests on atelier's agents not holding your personal GitHub credentials. An agent that pointed `gh` at your personal config (for example `~/.config/gh`) or drove your logged-in Chrome could forge an approval in your name. The selector adds a second weak point: atelier's agents and hooks run as your own operating-system user, so the key that protects selector answers is shielded only by a text-level guard, and it covers protected files, including workflows. That is why only interactive main sessions ask; set `protectedPathsSelector` to `"off"` if you want the GitHub review to be the only route.
 
 ## Review depth by risk (risk routing)
 
