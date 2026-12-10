@@ -5,7 +5,7 @@
 #
 # Usage: atelier-size-waiver [--kind size|protected-paths] <owner/repo> <NN> [--project <root>]
 #        atelier-size-waiver <owner/repo> <NN> --project <root>
-#        atelier-size-waiver --question <owner/repo> <NN> --project <root> [--lang es|en]
+#        atelier-size-waiver --question [--kind size|protected-paths] <owner/repo> <NN> --project <root> [--lang es|en]
 #        atelier-size-waiver --package-json-version-only <owner/repo> <NN>
 #
 # Output: exactly one line on stdout.
@@ -43,7 +43,7 @@
 # for each of those kinds and yields waiver=ambiguous (exit 1), never valid.
 # No local file or config value can grant a waiver. gh reads only; no state is modified.
 #
-# Selector path (kind size, --project given; evaluated only when the review path is not valid):
+# Selector path (--project given; evaluated only when the review path is not valid), kind size:
 # the record the capture hook wrote after the operator answered the size-waiver AskUserQuestion
 # (hooks/lib/size-waiver-record.sh). It is valid only when ALL hold: the canonical record path
 # for this repo/PR is the only file read (regular file, not a symlink, repo/PR fields match);
@@ -51,13 +51,37 @@
 # sha equals the live headRefOid; and atelier-pr-size-check's own counted size is <= the
 # recorded lines AND files. A size-check exit 2 makes this helper exit 2; a missing library
 # fails the selector path closed with exit 2. It never reads decisions.jsonl, plan blocks or
-# .task-log. --project is ignored for kind protected-paths (never reads selector records) and
-# for --package-json-version-only. A size-check error is never waivable.
+# .task-log. --project is ignored for --package-json-version-only, and kind protected-paths
+# without --project is review-only. A size-check error is never waivable.
 #
-# --question <owner/repo> <NN> --project <root> [--lang es|en]: --lang picks the question language
-# (default en; any other value exits 2). Prints the canonical AskUserQuestion JSON
-# (marker with live head sha and counted size) and exits 0 when the PR is oversize; prints
-# `question=none (within size budget)` and exits 1 when within budget; size-check error -> 2.
+# Selector path, kind protected-paths (#883): the record the capture hook wrote after the operator
+# answered the protected-paths AskUserQuestion (hooks/lib/protected-paths-record.sh, own key
+# state/consent/protected-paths-approval.key, HMAC prefix ppr1). Valid only when ALL hold: the
+# canonical record path (state/consent/protected-paths-approvals/<owner>__<repo>__<NN>.json) is
+# a regular file, not a symlink, repo/PR match; the MAC verifies; the recorded sha equals the live
+# headRefOid (a later commit voids it); the digest of the live recomputed held list equals the
+# recorded digest exactly; and autoMerge.protectedPathsSelector allows it. Output:
+#   waiver=valid kind=protected-paths source=selector sha=<40-hex> by=<session> at=<iso> review=selector reason=<answer> paths=<comma list>
+#   waiver=stale sha=<40-hex> source=selector   (head moved or held list changed)
+#   waiver=untrusted by=selector (<why>) source=selector   (symlink, malformed, no key, bad MAC)
+#   waiver=none source=selector                 (no record, or the opt-out forbids the selector)
+# The held list is computed here, never by the caller: the static guardrail-4 patterns (root
+# package.json minus the version-only exemption, lockfiles, Dockerfile*, docker-compose*,
+# .github/workflows/) plus the `high` paths of atelier-pr-risk run against origin/<base> (and its
+# synthetic `(risk: high — <reason>)` entry). The helper never fetches: the caller runs
+# `git fetch origin <base>` first; a missing ref or a classifier error exits 2.
+# Opt-out: autoMerge.protectedPathsSelector in origin/<base>:.atelier.json (never the PR head):
+# all (default when absent) | risk-only (selector never covers a PR that holds a static
+# path) | off; an unreadable file or unknown value is treated as off (fail closed).
+#
+# --question [--kind size|protected-paths] <owner/repo> <NN> --project <root> [--lang es|en]:
+# --lang picks the question language (default en; any other value exits 2). Kind size: prints the
+# canonical AskUserQuestion JSON (marker with live head sha and counted size) and exits 0 when
+# the PR is oversize; prints `question=none (within size budget)` and exits 1 when within budget;
+# size-check error -> 2. Kind protected-paths: prints the questions[] JSON listing every held
+# path (marker `[atelier protected-paths <repo>#<NN> @<sha> paths:<digest12> n=<count>]`) and
+# exits 0; `question=none (no protected paths held)` or `question=none (selector disabled:
+# <reason>)` exit 1; a missing ref or classifier error exits 2.
 #
 # --kind selects the phrase set; sets in kind_phrases() must never overlap. An unknown kind
 # exits 2.
@@ -70,11 +94,11 @@
 set -u
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-  sed -n '2,68p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,92p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
-usage="usage: atelier-size-waiver [--kind size|protected-paths] <owner/repo> <NN> [--project <root>] | --question <owner/repo> <NN> --project <root> [--lang es|en]"
+usage="usage: atelier-size-waiver [--kind size|protected-paths] <owner/repo> <NN> [--project <root>] | --question [--kind size|protected-paths] <owner/repo> <NN> --project <root> [--lang es|en]"
 mode="waiver"
 kind="size"
 project=""
@@ -94,7 +118,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "${#pos[@]}" -eq 2 ] || { echo "$usage" >&2; exit 2; }
-if [ "$question" = 1 ] && { [ -z "$project" ] || [ "$kind" != size ] || [ "$mode" != waiver ]; }; then
+if [ "$question" = 1 ] && { [ -z "$project" ] || [ "$mode" != waiver ]; }; then
   echo "$usage" >&2; exit 2
 fi
 case "$lang" in es|en) ;; *) echo "$usage" >&2; exit 2 ;; esac
@@ -137,16 +161,17 @@ plugin_root_lib() {
   d="$(cd -P "$(dirname "$self")" && pwd)"
   for cand in "${ATELIER_PLUGIN_ROOT:-}" "$(dirname "$d")"; do
     [ -n "$cand" ] || continue
-    [ -f "$cand/hooks/lib/size-waiver-record.sh" ] && { printf '%s' "$cand/hooks/lib/size-waiver-record.sh"; return 0; }
+    [ -f "$cand/hooks/lib/$1" ] && { printf '%s' "$cand/hooks/lib/$1"; return 0; }
   done
   return 1
 }
 
+# load_lib [library file name]: defaults to the size-waiver record library.
 load_lib() {
-  local lib
-  lib="$(plugin_root_lib)" || fail "size-waiver record library not found (selector path fails closed)"
+  local lib name="${1:-size-waiver-record.sh}"
+  lib="$(plugin_root_lib "$name")" || fail "${name%-record.sh} record library not found (selector path fails closed)"
   # shellcheck source=/dev/null
-  source "$lib" || fail "cannot load size-waiver record library"
+  source "$lib" || fail "cannot load record library"
 }
 
 # Runs atelier-pr-size-check; sets sc_rc, sc_lines, sc_files. Exit 2 / unparsable -> helper exit 2.
@@ -161,7 +186,11 @@ run_size_check() {
 
 command -v jq >/dev/null 2>&1 || fail "jq not found"
 
-if [ "$mode" = "pkgver" ]; then
+# Returns 0 when the PR's root package.json differs from its merge-base copy only in the
+# top-level "version", 1 when it changed otherwise; any fetch/parse failure exits 2 (fail closed).
+# Must be called in the main shell (not a command substitution) so `fail` ends the helper.
+pkg_version_only() {
+  local pr_refs base_ref head_ref merge_base base_pkg head_pkg base_norm head_norm
   pr_refs="$(gh api "repos/$repo/pulls/$pr" --jq '[.base.sha, .head.sha] | @tsv' 2>/dev/null)" \
     || fail "cannot read PR $repo#$pr"
   base_ref="${pr_refs%%$'\t'*}"; head_ref="${pr_refs#*$'\t'}"
@@ -176,13 +205,119 @@ if [ "$mode" = "pkgver" ]; then
   base_norm="$(printf '%s' "$base_pkg" | jq -S -c 'del(.version)' 2>/dev/null)" || fail "cannot parse base package.json"
   head_norm="$(printf '%s' "$head_pkg" | jq -S -c 'del(.version)' 2>/dev/null)" || fail "cannot parse head package.json"
   [ -n "$base_norm" ] && [ -n "$head_norm" ] || fail "empty package.json parse"
-  if [ "$base_norm" = "$head_norm" ]; then
+  [ "$base_norm" = "$head_norm" ]
+}
+
+if [ "$mode" = "pkgver" ]; then
+  if pkg_version_only; then
     echo "package-json=version-only"; exit 0
   fi
   echo "package-json=changed"; exit 1
 fi
 
+# ---- protected-paths held list (kind protected-paths) ----
+
+# Static guardrail-4 patterns, as in skills/auto-merge/SKILL.md and commands/babysit-prs.md.
+STATIC_FORBIDDEN_JQ='select(
+    test("^package\\.json$") or
+    test("^pnpm-lock\\.yaml$") or test("^package-lock\\.json$") or test("^yarn\\.lock$") or
+    test("^Dockerfile$") or test("^Dockerfile\\.") or test(".*Dockerfile$") or
+    test("^docker-compose\\.") or test("^docker-compose\\.(yml|yaml)$") or
+    test("^\\.github/workflows/")
+  )'
+
+# Sets pp_head, pp_base, pp_files (newline list) from one PR read; exit 2 on any problem.
+pp_read_pr() {
+  local j changed n
+  j="$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName,files,changedFiles 2>/dev/null)" \
+    || fail "cannot read PR $repo#$pr"
+  pp_head="$(printf '%s' "$j" | jq -r '.headRefOid // ""')" || fail "cannot parse PR JSON"
+  pp_base="$(printf '%s' "$j" | jq -r '.baseRefName // ""')" || fail "cannot parse PR JSON"
+  [ -n "$pp_head" ] || fail "PR has no head sha"
+  [ -n "$pp_base" ] || fail "PR has no base ref"
+  pp_files="$(printf '%s' "$j" | jq -r '.files[]?.path')" || fail "cannot parse PR files"
+  changed="$(printf '%s' "$j" | jq -r '.changedFiles // ""')" || fail "cannot parse PR JSON"
+  if [ -n "$changed" ]; then
+    n="$(printf '%s' "$j" | jq -r '.files | length')" || fail "cannot parse PR files"
+    [ "$n" = "$changed" ] || fail "PR file list incomplete ($n of $changed)"
+  fi
+}
+
+# Sets pp_mode (all|risk-only|off) and pp_why from origin/<base>:.atelier.json, never the PR head.
+pp_read_optout() {
+  local raw v
+  pp_mode="all"; pp_why=""
+  git -C "$project" rev-parse --verify --quiet "origin/$pp_base^{commit}" >/dev/null 2>&1 \
+    || fail "origin/$pp_base not found (caller must fetch it first)"
+  if ! git -C "$project" cat-file -e "origin/$pp_base:.atelier.json" 2>/dev/null; then
+    return 0
+  fi
+  if raw="$(git -C "$project" show "origin/$pp_base:.atelier.json" 2>/dev/null)" \
+    && v="$(printf '%s' "$raw" | jq -r '(.autoMerge // {}) | if has("protectedPathsSelector") then (.protectedPathsSelector | if type == "string" then . else "?" end) else "all" end' 2>/dev/null)"; then
+    case "$v" in
+      all|risk-only|off) pp_mode="$v"; pp_why="protectedPathsSelector=$v" ;;
+      *) pp_mode="off"; pp_why="protectedPathsSelector has an unknown value" ;;
+    esac
+  else
+    pp_mode="off"; pp_why="origin/$pp_base:.atelier.json unreadable"
+  fi
+}
+
+# Sets pp_static (newline list) and pp_held (sorted, deduplicated newline list); needs pp_read_pr
+# and pp_read_optout first. Must run in the main shell.
+pp_compute_held() {
+  local risk_json rc cls reason risk_paths
+  pp_static="$(printf '%s\n' "$pp_files" | jq -R -r "select(length > 0) | $STATIC_FORBIDDEN_JQ")" \
+    || fail "cannot classify paths"
+  if printf '%s\n' "$pp_static" | grep -qx 'package.json'; then
+    if pkg_version_only; then
+      pp_static="$(printf '%s\n' "$pp_static" | grep -vx 'package.json')"
+    fi
+  fi
+  risk_json="$(atelier-pr-risk "$project" --base "origin/$pp_base" --pr "$pr" --repo "$repo" --json 2>/dev/null)"; rc=$?
+  [ "$rc" = 0 ] || fail "risk classification failed (exit $rc)"
+  cls="$(printf '%s' "$risk_json" | jq -r '.class // ""' 2>/dev/null)" || fail "cannot parse risk classification"
+  case "$cls" in low|medium|high) ;; *) fail "cannot parse risk classification" ;; esac
+  risk_paths="$(printf '%s' "$risk_json" | jq -r '.files[]? | select(.class == "high") | .path' 2>/dev/null)" \
+    || fail "cannot parse risk classification"
+  if [ "$cls" = high ] && [ -z "$risk_paths" ]; then
+    reason="$(printf '%s' "$risk_json" | jq -r '.reason // "unspecified"' 2>/dev/null)" \
+      || fail "cannot parse risk classification"
+    risk_paths="(risk: high — $reason)"
+  fi
+  pp_held="$(printf '%s\n%s\n' "$pp_static" "$risk_paths" | grep -v '^$' | LC_ALL=C sort -u)"
+  return 0
+}
+
+# Sets pp_disabled to the reason the selector must not be offered/validated, else "".
+pp_disabled_reason() {
+  pp_disabled=""
+  case "$pp_mode" in
+    off) pp_disabled="$pp_why" ;;
+    risk-only) [ -z "$pp_static" ] || pp_disabled="risk-only and static paths held" ;;
+  esac
+}
+
+if [ "$question" = 1 ] && [ "$kind" = protected-paths ]; then
+  load_lib protected-paths-record.sh
+  pp_read_pr
+  pp_read_optout
+  pp_compute_held
+  pp_disabled_reason
+  if [ -n "$pp_disabled" ]; then
+    echo "question=none (selector disabled: $pp_disabled)"; exit 1
+  fi
+  if [ -z "$pp_held" ]; then
+    echo "question=none (no protected paths held)"; exit 1
+  fi
+  held_arr=()
+  while IFS= read -r line; do held_arr+=("$line"); done <<<"$pp_held"
+  ppr_question "$repo" "$pr" "$pp_head" "$lang" "${held_arr[@]}" || fail "cannot build question"
+  exit 0
+fi
+
 if [ "$question" = 1 ]; then
+  [ "$kind" = size ] || fail "unknown kind: $kind"
   load_lib
   q_json="$(gh pr view "$pr" --repo "$repo" --json headRefOid 2>/dev/null)" || fail "cannot read PR $repo#$pr"
   q_sha="$(printf '%s' "$q_json" | jq -r '.headRefOid // ""')"
@@ -292,8 +427,49 @@ exit 0
 
 rv="$(review_path)"; rv_rc=$?
 [ "$rv_rc" -le 1 ] || exit 2
-if [ "$rv_rc" = 0 ] || [ "$kind" != size ] || [ -z "$project" ]; then
+if [ "$rv_rc" = 0 ] || { [ "$kind" != size ] && [ "$kind" != protected-paths ]; } || [ -z "$project" ]; then
   printf '%s\n' "$rv"; exit "$rv_rc"
+fi
+
+if [ "$kind" = protected-paths ]; then
+  # ---- Selector path (kind protected-paths, --project): the review path was not valid ----
+  load_lib protected-paths-record.sh
+  rec="$(ppr_record_path "$repo" "$pr")"
+  if [ ! -e "$rec" ] && [ ! -L "$rec" ]; then
+    printf '%s\n' "$rv"; exit 1
+  fi
+  sel_untrusted() { echo "waiver=untrusted by=selector ($1) source=selector"; exit 1; }
+  { [ -f "$rec" ] && [ ! -L "$rec" ]; } || sel_untrusted "record is not a regular file"
+  rec_json="$(jq -c . "$rec" 2>/dev/null)" && [ -n "$rec_json" ] || sel_untrusted "malformed record"
+  rf() { printf '%s' "$rec_json" | jq -r ".$1 // empty"; }
+  [ "$(rf repo)" = "$repo" ] && [ "$(rf pr)" = "$pr" ] || sel_untrusted "record repo/PR mismatch"
+  [ -s "$(ppr_key_path)" ] || sel_untrusted "signing key missing"
+  [ -n "$(rf hmac)" ] || sel_untrusted "record has no MAC"
+  ppr_verify "$rec" || sel_untrusted "MAC does not verify"
+  rec_sha="$(rf head_sha)"; rec_digest="$(rf paths_digest)"; rec_n="$(rf n)"
+  case "$rec_n" in ''|*[!0-9]*) sel_untrusted "record fields invalid" ;; esac
+  [ -n "$rec_sha" ] && [ -n "$rec_digest" ] || sel_untrusted "record fields invalid"
+  pp_read_pr
+  if [ "$rec_sha" != "$pp_head" ]; then
+    echo "waiver=stale sha=$rec_sha source=selector"; exit 1
+  fi
+  pp_read_optout
+  pp_compute_held
+  pp_disabled_reason
+  if [ -n "$pp_disabled" ] || [ -z "$pp_held" ]; then
+    echo "waiver=none source=selector"; exit 1
+  fi
+  held_arr=()
+  while IFS= read -r line; do held_arr+=("$line"); done <<<"$pp_held"
+  live_digest="$(ppr_digest "${held_arr[@]}")" || fail "cannot compute held-list digest"
+  if [ "$live_digest" != "$rec_digest" ] || [ "${#held_arr[@]}" != "$rec_n" ]; then
+    echo "waiver=stale sha=$rec_sha source=selector"; exit 1
+  fi
+  rec_by="$(rf session_id)"; rec_by="${rec_by:-operator}"
+  paths_csv="$(printf '%s\n' "${held_arr[@]}" | paste -sd, -)"
+  printf 'waiver=valid kind=protected-paths source=selector sha=%s by=%s at=%s review=selector reason=%s paths=%s\n' \
+    "$rec_sha" "$rec_by" "$(rf captured_at)" "$(rf answer)" "$paths_csv"
+  exit 0
 fi
 
 # ---- Selector path (kind size, --project): the review path was not valid ----
