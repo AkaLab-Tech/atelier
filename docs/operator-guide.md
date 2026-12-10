@@ -271,7 +271,7 @@ A Claude session opens and starts working. You can watch what it does — atelie
 3. atelier runs your project's tests (if you have any) to make sure nothing broke.
 4. The author shares the change on GitHub as a pull request.
 5. The reviewer agent (the second GitHub account!) reads the change and gives it a thumbs-up or asks for fixes.
-6. If the reviewer approves and nothing is risky, atelier saves the change to your project, and the same pull request moves the task out of `ROADMAP.md` and records it in `HISTORY.md`.
+6. If the reviewer approves (and, when you turned on design review, the design reviewer approves the same version) and nothing is risky, atelier saves the change to your project, and the same pull request moves the task out of `ROADMAP.md` and records it in `HISTORY.md`.
 
 Time per task varies: a typo fix might take 5 minutes; adding a new feature might take an hour or more. You can leave it running and come back.
 
@@ -629,7 +629,18 @@ What changes once it is on:
 
 Optionally, `highExemptIfAdded` (a list of globs, default empty) exempts newly added files from a high glob you configured: a file that is added (not modified, deleted, renamed or copied) and matches one of these globs is not held for matching your `high` list, but it is never rated below `medium`. Built-in high paths such as `package.json` or `.npmrc` are never exempt.
 
-atelier uses this on its own repo. Its high-risk list is `hooks/**`, `templates/settings.template.json`, `install.sh`, `bootstrap.sh`, `skills/auto-merge/**`, `scripts/atelier-pr-size-check`, `scripts/atelier-size-waiver`, `scripts/atelier-review-verdict`, `agents/reviewer.md` and `.atelier.json`. It sets `highExemptIfAdded` to `hooks/tests/**`, so a PR that only adds new test files there is rated `medium`; modifying, deleting or renaming an existing test still counts as high.
+### Design review (second reviewer)
+
+Optionally, a second agent, the design reviewer, reads the same PR for design and architecture while the normal reviewer checks correctness. It is **off by default**. Turn it on with `autoMerge.designReview` in `.atelier.json`:
+
+- `off` (default, also when absent): nothing changes.
+- `high`: required for PRs rated high. With review routing off every PR is rated medium, so `high` requires nothing until you turn routing on.
+- `medium`: required for PRs rated medium or high.
+- `always`: required for every PR.
+
+When it is required, auto-merge waits until the design reviewer's verdict says approve for the **same** version of the PR as the normal reviewer's approval. A missing, stale or mismatched design verdict, an invalid setting, or a PR atelier cannot rate holds the merge instead. The design verdict only adds a hold: the size waiver and the protected-paths approval never replace it, and the setting is read from the base branch, so a PR cannot switch it off for itself.
+
+atelier uses this on its own repo, with `designReview` set to `high`. Its high-risk list is `hooks/**`, `templates/settings.template.json`, `install.sh`, `bootstrap.sh`, `skills/auto-merge/**`, `scripts/atelier-pr-size-check`, `scripts/atelier-size-waiver`, `scripts/atelier-review-verdict`, `agents/reviewer.md`, `agents/design-reviewer.md` and `.atelier.json`. It sets `highExemptIfAdded` to `hooks/tests/**`, so a PR that only adds new test files there is rated `medium`; modifying, deleting or renaming an existing test still counts as high.
 
 ---
 

@@ -65,6 +65,25 @@ Reviewer has no access to the repo: on a freshly-created **private** repo the re
 
 Reviewer held back from approving: in `autoMerge.reviewerApprovalMode: "approve"` mode, when the auto-mode classifier vetoes the reviewer's `--approve` as self-approval — the veto keys on the **actor/session** that coordinated both authoring and review, not on both parties being agent-controlled (see `operator-rules.md` § "PR authoring is always sub-agent work") — the denial is terminal: the reviewer posts nothing in any other form and returns `classifier-blocked` (see `agents/reviewer.md` § Output). In `"advisory"` mode the reviewer posts a plain `--comment` review without the v1 verdict marker, so the helper returns `none`. Either way this guardrail holds and the PR is withheld for a human merge — the correct, designed outcome, not a bug in the guardrail. `task-orchestrator` surfaces `classifier-blocked` before it ever reaches the `auto-merge` skill (see `agents/task-orchestrator.md` step 8), so the skill should rarely be invoked on such a PR; if it is invoked anyway, guardrail #2 holds it exactly as it would any other `none` verdict.
 
+**Design review (second verdict, additive).** The correctness check above is unchanged and records `sha`. Then resolve the design policy, which `.atelier.json` carries as `autoMerge.designReview` (`off` default, absent = off | `high` | `medium` | `always`), read from the base as committed on `origin/<base>`, never the PR head:
+
+```bash
+atelier-reviewer-mode <project-root> --base origin/<base> --design   # off | high | medium | always, or invalid-mode:<v> (exit 2)
+```
+
+- `off` → nothing more: guardrail 2 is exactly the correctness check above.
+- `invalid-mode:<v>` / exit 2, a missing helper or unparseable output → `held: design review policy invalid` (never a pass).
+- `always` → the design verdict is required.
+- `high` → required when the PR class is `high`; `medium` → required when the class is `medium` or `high`. Classify the PR exactly as guardrail 4 does: fetch `origin/<base>`, then run guardrail 4's `atelier-pr-risk` classification against `origin/<base>` (line 1 is the class). A failed fetch or classification (same fail-closed rule as guardrail 4) → `held: risk classification unavailable (<reason>)`. With `reviewRouting` off every PR is `medium`, so `high` never requires the design verdict while routing is off (`medium` and `always` still do).
+
+When required, run:
+
+```bash
+atelier-review-verdict <owner/repo> <NN> --design   # verdict=<approve|request-changes|stale|none> [sha=<40-hex>]; exit 0 / 1 / 2 like the plain mode
+```
+
+It must return `approve` **with the same `sha`** as the correctness verdict (the head the merge is pinned to with `--match-head-commit`). Otherwise hold: `held: design review verdict is <verdict>; expected approve` (exit `1`: `request-changes`, `stale` once the head moved, or `none`; exit `2`, a `gh` read failure, is `held: design review verdict unreadable`), or `held: design review sha mismatch`. The design verdict is a COMMENTED `<!-- atelier-design-verdict/v1 -->` review, so it never enters GitHub's `reviewDecision`. It can only add a hold: a size waiver or a protected-paths approval never stands in for it, and it never relaxes any other guardrail.
+
 ### 3. All CI checks succeeded
 
 ```bash

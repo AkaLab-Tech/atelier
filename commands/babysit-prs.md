@@ -95,7 +95,7 @@ For each PR in the triage list, apply the `auto-merge` six guardrails as a read-
 
 **Guardrail 1 — draft.** Already handled in step 3.
 
-**Guardrail 2 — reviewer approved.**
+**Guardrail 2 — reviewers approved.**
 
 Run `atelier-review-verdict <owner/repo> <NN>` (read-only; same resolver as the `auto-merge` skill) and branch on its `verdict=` line:
 
@@ -103,6 +103,8 @@ Run `atelier-review-verdict <owner/repo> <NN>` (read-only; same resolver as the 
 - `request-changes` → **needs-fix**. If `reviewFix.enabled` is `true` (default), this is actionable (the orchestrator's review-fix loop drives it). If `reviewFix.enabled` is `false`, disposition is terminal: `needs fix (request-changes) — reviewFix disabled`.
 - `none` or `stale` → **unreviewed** (never reviewed, or the head moved after the verdict). Actionable: dispatch so the orchestrator runs reviewer → auto-merge.
 - exit 2 (a `gh` read failed) → `waiting (verdict unreadable)`; skip dispatch this pass, never treat it as a pass.
+
+When the correctness verdict passes, apply the design policy as the `auto-merge` skill does (`atelier-reviewer-mode <project-root> --base origin/<base> --design`, plus `atelier-pr-risk` for the class when the policy is `high` or `medium`). When the design review is required, run `atelier-review-verdict <owner/repo> <NN> --design`: `approve` on the same `sha` as the correctness verdict → guardrail passes; `none` or `stale`, or `approve` on a different sha → **unreviewed** (correctness approved, design missing or stale): actionable, dispatch so the orchestrator runs the design reviewer and then auto-merge; `request-changes` → **needs-fix**, handled like the correctness case; exit 2, an invalid policy or an unavailable classification → `waiting`, skip dispatch this pass, never a pass.
 
 The gate no longer depends on GitHub computing `reviewDecision`, so there is no "unprotected-repo" terminal state here.
 
