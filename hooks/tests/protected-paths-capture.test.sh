@@ -52,7 +52,6 @@ SHA2="fedcba9876543210fedcba9876543210fedcba98"
 REPO="AkaLab-Tech/atelier"
 YES_EN="Yes, approve these protected paths"
 YES_ES="Sí, apruebo estos archivos protegidos"
-PATHS=("package.json" ".github/workflows/ci.yml")
 DG="$(lib 'ppr_digest package.json .github/workflows/ci.yml')"
 MARK="[atelier protected-paths $REPO#9999 @$SHA paths:$DG n=2]"
 

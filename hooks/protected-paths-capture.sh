@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# atelier hook: protected-paths-capture (#735), PostToolUse / AskUserQuestion.
-# Records an affirmative main-session answer to a marked size-waiver question as an
-# HMAC-signed record (hooks/lib/protected-paths-record.sh). Never blocks: always exit 0.
+# atelier hook: protected-paths-capture (#883/#884), PostToolUse / AskUserQuestion.
+# Records an affirmative main-session answer to a question carrying the
+# [atelier protected-paths ...] marker as an HMAC-signed record
+# (hooks/lib/protected-paths-record.sh). Never blocks: always exit 0.
 
 set -uo pipefail
 trap 'exit 0' ERR
