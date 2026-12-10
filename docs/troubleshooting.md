@@ -601,3 +601,18 @@ With no `Baseline override:` line, no valid record exists (`override=none|invali
 2. **Grown size** — the PR now counts more lines or files than when you answered; run `atelier-pr-size-check --pr <NN>` to compare.
 3. **An "Other" free-text answer** — only the affirmative options ("Yes, waive the size limit" and its variants) count; "No" and typed text record nothing.
 4. **A missing record** — the question was answered in a subagent, in a non-interactive session (`--yes`), or before the selector shipped, so no record exists.
+
+### Selector approval not honoured
+
+**Symptom:** you answered the protected-paths question ("Approve the protected paths of ...?") but the PR is still held on forbidden files.
+
+**Check:** run `atelier-size-waiver --kind protected-paths --project . <owner/repo> <NN>` and read the result (`source=selector` marks a selector record).
+
+**Causes and fix** (in every case, re-run `/atelier:babysit-prs` to be asked again):
+
+1. **Stale sha** — the PR got a new commit after you answered; the answer covered the old one.
+2. **Changed path list** — the set of held paths differs from what you approved (a file was added or removed); the record is bound to the exact list.
+3. **An "Other" free-text answer** — only "Yes, approve these protected paths" (or "Sí, apruebo estos archivos protegidos") counts; "No" and typed text record nothing.
+4. **A missing record** — the question was answered in a subagent, in a non-interactive session (`--yes`), or before the selector shipped, so no record exists.
+5. **Selector disabled or narrowed** — `autoMerge.protectedPathsSelector` on the base branch is `off` (or unreadable or unknown, which counts as off), or `risk-only` while a package, lockfile, Docker or workflow file is held; use the GitHub review instead.
+6. **Risk classification unavailable** — still a terminal hold that neither form clears; fix `atelier-pr-risk` first.
