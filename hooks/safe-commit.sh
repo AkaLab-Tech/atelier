@@ -871,7 +871,7 @@ fi
 # disambiguating the two positionally is not worth the risk of breaking
 # that resolution for this fix.
 strip_message_payload() {
-  local s="$1" sq out pat prev_len
+  local s="$1" sq out pat prev_len flag_pair m p
   sq=$'\047'
   local value_any="(\"[^\"]*\"|${sq}[^${sq}]*${sq}|[^[:space:]]*)"
   local value_quoted="(\"[^\"]*\"|${sq}[^${sq}]*${sq})"
@@ -880,13 +880,16 @@ strip_message_payload() {
     pat="(^|[[:space:]])(${flag_pair})(=${value_any}|[[:space:]]+${value_any}|${value_quoted})"
     while [[ "$out" =~ $pat ]]; do
       prev_len=${#out}
-      # #277 cycle 2 — quote BASH_REMATCH[0] so the pattern operand of
-      # ${var/pat/repl} is a literal string, not a glob. Unquoted, any
-      # matched text containing glob metacharacters (`[core]`, `*`, `?`,
-      # parens) fails to match as a glob, so `out` never shrinks and the
-      # loop spins forever. Quoting forces literal substring replacement,
-      # which always removes the matched text.
-      out="${out/"${BASH_REMATCH[0]}"/ }"
+      # #277 cycle 2 — "$m" is quoted inside ${out%%"$m"*} so the pattern
+      # operand is a literal string, not a glob. Unquoted, matched text
+      # containing glob metacharacters (`[core]`, `*`, `?`, parens) would
+      # fail to match, so `out` would never shrink and the loop would spin
+      # forever. Quoted, it always removes the matched text.
+      # #868: ${out/"$m"/ } is quadratic in bash 3.2 for a long literal
+      # pattern; prefix-and-slice gives the same result in linear time.
+      m="${BASH_REMATCH[0]}"
+      p="${out%%"$m"*}"
+      out="$p ${out:$((${#p} + ${#m}))}"
       # Belt-and-braces anti-hang guard: bail if an iteration ever fails
       # to shrink $out, so no future non-progress bug in this loop can
       # hang the hook regardless of input.
