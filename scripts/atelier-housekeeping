@@ -858,6 +858,19 @@ log "applying cleanup"
 
 for row in ${DEL_WORKTREES[@]+"${DEL_WORKTREES[@]}"}; do
   IFS=$'\t' read -r p k path r branch <<<"$row"
+  case "$branch" in
+    task/*)
+      # #874: best-effort; an archive failure never blocks the removal.
+      ta="$(command -v atelier-task-log-archive || true)"
+      [ -n "$ta" ] || ta="$(dirname "${BASH_SOURCE[0]}")/atelier-task-log-archive"
+      if [ -x "$ta" ]; then
+        if arch_out="$("$ta" --project "$p" --worktree "$path" --branch "$branch" --reason swept 2>&1)"; then
+          sublog "archive: $arch_out"
+        else
+          warn "Archive: ${arch_out:-failed}"
+        fi
+      fi ;;
+  esac
   if git -C "$p" worktree remove "$path" 2>/dev/null; then
     sublog "removed worktree $path"
   else

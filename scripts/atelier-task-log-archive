@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+#
+# atelier-task-log-archive — copy a task worktree's .task-log/ into a local, per-project archive
+# before the worktree is removed, so atelier-loop-metrics can report historical loop metrics (#874).
+#
+# Usage:
+#   atelier-task-log-archive --project ROOT (--branch task/<id>-<slug> | --worktree PATH)
+#                            [--reason merged|swept|abandoned] [--pr N]
+#
+# Archive: $ATELIER_CONFIG_DIR/state/task-logs/<owner>/<name>/<id>/<archived-at-UTC>/
+#   <owner>/<name> comes from `origin` (parsed locally, no network); `_local/<basename>` when origin
+#   is not a GitHub-style remote. The archive lives outside every repo, dirs 0700, files 0600.
+# Copied (regular files only, symlinks never followed, each capped at 1 MiB): the attempt logs
+#   `<ts>-<NN>.md`, decisions.jsonl, subagents.jsonl, attempt-count, hook-decisions.jsonl.
+#   Never copied: tmp/, screenshots/, playwright-output.txt, anything else.
+# meta.json is written last; a dir without it is an incomplete archive and readers ignore it.
+# Only `task/<id>-<slug>` branches with <id> matching ^[0-9]+[a-z]?$ are archived; release and pin
+#   branches are skipped (exit 0).
+# Retention, applied to this project's subtree on every call (no background job): dirs older than
+#   retentionDays are removed, then the oldest until the subtree is under maxMiB. Config comes from
+#   the project's .atelier.json `taskLogArchive` {enabled: true, retentionDays: 90, maxMiB: 50}.
+# Output: one line on stdout, `archived -> <path>` or `skipped — <why>`. Failures print
+#   `failed — <why>` on stderr. Exit: 0 archived / skipped / disabled · 2 usage or I/O error.
+#   Callers treat it as best-effort.
+
+set -uo pipefail
+
+PROJECT=""; BRANCH=""; WT=""; REASON="merged"; PR=""
+CAP_BYTES=1048576
+
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+usage_die() { usage >&2; printf 'failed — %s\n' "$1" >&2; exit 2; }
+fail() { printf 'failed — %s\n' "$1" >&2; exit 2; }
+skip() { printf 'skipped — %s\n' "$1"; exit 0; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project)  PROJECT="${2:-}"; shift 2 ;;
+    --branch)   BRANCH="${2:-}"; shift 2 ;;
+    --worktree) WT="${2:-}"; shift 2 ;;
+    --reason)   REASON="${2:-}"; shift 2 ;;
+    --pr)       PR="${2:-}"; shift 2 ;;
+    -h|--help)  usage; exit 0 ;;
+    *)          usage_die "unknown flag $1" ;;
+  esac
+done
+
+[ -n "$PROJECT" ] || usage_die "--project is required"
+[ -n "$BRANCH" ] || [ -n "$WT" ] || usage_die "one of --branch or --worktree is required"
+case "$REASON" in merged|swept|abandoned) ;; *) usage_die "--reason must be merged, swept or abandoned" ;; esac
+case "$PR" in *[!0-9]*) usage_die "--pr must be an integer" ;; esac
+command -v jq >/dev/null 2>&1 || fail "jq not found"
+[ -d "$PROJECT" ] || fail "project root not found: $PROJECT"
+
+ATELIER_CONFIG_DIR="${ATELIER_CONFIG_DIR:-$HOME/.claude-work}"
+
+# ---------- config ----------
+
+enabled=true; RETENTION_DAYS=90; MAX_MIB=50
+if [ -f "$PROJECT/.atelier.json" ]; then
+  cfg="$(jq -r '(.taskLogArchive // {}) | [(if .enabled == false then "false" else "true" end), (.retentionDays // 90), (.maxMiB // 50)] | @tsv' \
+    "$PROJECT/.atelier.json" 2>/dev/null)" || cfg=""
+  if [ -n "$cfg" ]; then
+    IFS=$'\t' read -r enabled RETENTION_DAYS MAX_MIB <<<"$cfg"
+  fi
+fi
+case "$RETENTION_DAYS" in ''|*[!0-9]*) RETENTION_DAYS=90 ;; esac
+case "$MAX_MIB" in ''|*[!0-9]*) MAX_MIB=50 ;; esac
+[ "$enabled" = false ] && skip "taskLogArchive.enabled is false"
+
+# ---------- resolve worktree and branch ----------
+
+porcelain="$(git -C "$PROJECT" worktree list --porcelain 2>/dev/null)" || fail "not a git repository: $PROJECT"
+main_wt="$(printf '%s\n' "$porcelain" | awk '/^worktree /{print substr($0,10); exit}')"
+
+if [ -z "$WT" ]; then
+  WT="$(printf '%s\n' "$porcelain" | awk -v b="refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0 == "branch " b {print p; exit}')"
+  [ -n "$WT" ] || skip "no worktree for branch $BRANCH"
+fi
+[ -d "$WT" ] || skip "worktree not found: $WT"
+if [ -z "$BRANCH" ]; then
+  BRANCH="$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null)" || fail "cannot read branch of $WT"
+fi
+
+case "$BRANCH" in task/*) ;; *) skip "not a task branch: $BRANCH" ;; esac
+id="${BRANCH#task/}"; id="${id%%-*}"
+case "$id" in
+  ''|*[!0-9a-z]*|[a-z]*) skip "no numeric task id in $BRANCH" ;;
+esac
+printf '%s' "$id" | grep -Eq '^[0-9]+[a-z]?$' || skip "no numeric task id in $BRANCH"
+
+log_dir="$WT/.task-log"
+[ -d "$log_dir" ] && [ ! -L "$log_dir" ] || skip "no .task-log in $WT"
+
+# ---------- repo identity (local parse of origin) ----------
+
+url="$(git -C "$PROJECT" remote get-url origin 2>/dev/null || true)"
+case "$url" in file://*|/*|.*|"") url="" ;; esac
+url="${url%/}"; url="${url%.git}"
+url="${url#*://}"; url="${url#*@}"; url="${url/://}"
+name="${url##*/}"; rest="${url%/*}"; owner="${rest##*/}"
+repo=""
+case "$owner/$name" in
+  */|/*|*[!A-Za-z0-9._/-]*) ;;
+  *) [ "$rest" != "$url" ] && [ "$rest" != "${rest%%/*}" ] && repo="$owner/$name" ;;
+esac
+if [ -z "$repo" ]; then
+  base="$(basename "$main_wt")"
+  case "$base" in ''|.|..|*[!A-Za-z0-9._-]*) fail "cannot derive an archive key for $PROJECT" ;; esac
+  repo="_local/$base"
+fi
+case "$repo" in *..*) fail "unsafe archive key: $repo" ;; esac
+
+# ---------- archive ----------
+
+umask 077
+ROOT="$ATELIER_CONFIG_DIR/state/task-logs"
+SUB="$ROOT/$repo"
+mkdir -p "$SUB/$id" || fail "cannot create $SUB/$id"
+chmod 700 "$ROOT" "$ROOT/${repo%%/*}" "$SUB" "$SUB/$id" 2>/dev/null || true
+
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+dest="$SUB/$id/$stamp"; n=1
+while ! mkdir "$dest" 2>/dev/null; do
+  [ -d "$dest" ] || fail "cannot create $dest"
+  n=$((n + 1)); dest="$SUB/$id/$stamp-$n"
+  [ "$n" -le 99 ] || fail "too many archives in the same second"
+done
+chmod 700 "$dest" 2>/dev/null || true
+
+copied=""; skipped=""
+candidates=""
+for f in "$log_dir"/*-[0-9][0-9].md; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  candidates="$candidates$(basename "$f")"$'\n'
+done
+for f in decisions.jsonl subagents.jsonl attempt-count hook-decisions.jsonl; do
+  [ -e "$log_dir/$f" ] || [ -L "$log_dir/$f" ] && candidates="$candidates$f"$'\n'
+done
+
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  src="$log_dir/$f"
+  if [ -L "$src" ] || [ ! -f "$src" ]; then
+    skipped="$skipped$f"$'\t'"not a regular file"$'\n'; continue
+  fi
+  size="$(wc -c < "$src" 2>/dev/null | tr -d ' ')"
+  case "$size" in ''|*[!0-9]*) skipped="$skipped$f"$'\t'"unreadable"$'\n'; continue ;; esac
+  if [ "$size" -gt "$CAP_BYTES" ]; then
+    skipped="$skipped$f"$'\t'"over 1 MiB cap"$'\n'; continue
+  fi
+  if cat "$src" > "$dest/$f" 2>/dev/null; then
+    chmod 600 "$dest/$f" 2>/dev/null || true
+    copied="$copied$f"$'\n'
+  else
+    skipped="$skipped$f"$'\t'"copy failed"$'\n'
+  fi
+done <<<"$candidates"
+
+if [ -z "$copied" ]; then
+  rm -rf "$dest"; rmdir "$SUB/$id" 2>/dev/null || true
+  skip "nothing to archive in $log_dir"
+fi
+
+head_sha="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+copied_json="$(printf '%s' "$copied" | jq -R . | jq -s -c .)" || fail "cannot build meta.json"
+skipped_json="$(printf '%s' "$skipped" | jq -R 'split("\t") | {file: .[0], reason: .[1]}' | jq -s -c .)" || fail "cannot build meta.json"
+jq -n --arg id "$id" --arg branch "$BRANCH" --arg repo "$repo" --arg root "$PROJECT" --arg pr "$PR" \
+  --arg sha "$head_sha" --arg reason "$REASON" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --argjson copied "$copied_json" --argjson skipped "$skipped_json" \
+  '{id: $id, branch: $branch, repo: $repo, project_root: $root,
+    pr: (if $pr == "" then null else ($pr | tonumber) end),
+    head_sha: $sha, reason: $reason, archived_at: $at, copied: $copied, skipped: $skipped}' \
+  > "$dest/meta.json.tmp" 2>/dev/null || fail "cannot write meta.json in $dest"
+mv "$dest/meta.json.tmp" "$dest/meta.json" || fail "cannot write meta.json in $dest"
+chmod 600 "$dest/meta.json" 2>/dev/null || true
+
+# ---------- retention (this project's subtree only) ----------
+
+ROOT_REAL="$(cd "$ROOT" 2>/dev/null && pwd -P)" || fail "cannot resolve $ROOT"
+dest_real="$(cd "$dest" && pwd -P)"
+
+prune_dir() {
+  local d="$1" real
+  [ -d "$d" ] && [ ! -L "$d" ] || return 0
+  real="$(cd "$d" 2>/dev/null && pwd -P)" || return 0
+  case "$real" in "$ROOT_REAL"/?*) ;; *) return 0 ;; esac
+  [ "$real" = "$dest_real" ] && return 0
+  rm -rf -- "$real"
+}
+
+while IFS= read -r d; do
+  [ -n "$d" ] && prune_dir "$d"
+done < <(find "$SUB" -mindepth 2 -maxdepth 2 -type d -mtime +"$RETENTION_DAYS" 2>/dev/null)
+
+limit_kib=$((MAX_MIB * 1024))
+while :; do
+  used_kib="$(du -sk "$SUB" 2>/dev/null | awk '{print $1}')"
+  case "$used_kib" in ''|*[!0-9]*) break ;; esac
+  [ "$used_kib" -gt "$limit_kib" ] || break
+  oldest=""
+  while IFS= read -r d; do
+    d="${d%/}"
+    real="$(cd "$d" 2>/dev/null && pwd -P)" || continue
+    [ "$real" = "$dest_real" ] && continue
+    oldest="$d"; break
+  done < <(ls -1dtr "$SUB"/*/*/ 2>/dev/null)
+  [ -n "$oldest" ] || break
+  prune_dir "$oldest"
+  [ -d "$oldest" ] && break
+done
+for d in "$SUB"/*/; do rmdir "$d" 2>/dev/null || true; done
+
+printf 'archived -> %s\n' "$dest"
+exit 0

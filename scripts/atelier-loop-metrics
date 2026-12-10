@@ -6,13 +6,14 @@
 #   atelier-loop-metrics [--repo OWNER/NAME] [--days N] [--limit N]
 #                        [--author HANDLE] [--reviewer HANDLE]
 #                        [--worktree PATH]... [--project ROOT] [--blocked N]
-#                        [--format text|json]
+#                        [--format text|json] [--archive-dir DIR]
 #
 # Defaults: --days 14, --limit 50, --format text. --repo defaults to `gh repo view` from cwd;
 # --author / --reviewer default to `gh api user` under $ATELIER_CONFIG_DIR/gh/{author,reviewer}.
 # --worktree (repeatable) lists the in-flight worktrees /status already enumerated; without it,
 # --project ROOT finds them via `git -C ROOT worktree list --porcelain`, falling back to
 # ROOT-worktrees/*. --blocked N is the open `blocked` issue count /status already fetched.
+# --archive-dir defaults to $ATELIER_CONFIG_DIR/state/task-logs (written by atelier-task-log-archive).
 # Exit: 0 ok · 2 usage / env / gh error. Text output is at most 5 lines.
 #
 # Data sources (nothing else is read; nothing is written; no `gh project`, no board listing, no
@@ -39,12 +40,18 @@
 #                                   task/* worktree (reset = attempts > 3).
 #   Claim age                       local: first "event":"start" ts (epoch) in
 #                                   <wt>/.task-log/subagents.jsonl, worktree dir mtime fallback.
+#   Archived task logs (#874)       local, read-only: for each merged task/* PR, the latest complete
+#                                   <archive>/<REPO>/<id>/<ts>/ (meta.json present) gives the attempt
+#                                   count (reset = > 3), the claim->PR-open time (first subagents.jsonl
+#                                   "start" ts vs the PR createdAt) and the recorded terminal hold (the
+#                                   last `auto-merge-held` decision replaces the inferred hold). No
+#                                   archive -> text output is unchanged. No extra `gh` calls.
 #   Blocked count                   passed in by /status via --blocked; not fetched here.
 # No cost / token metric is computed (PLAN.md §11).
 
 set -uo pipefail
 
-REPO=""; DAYS=14; LIMIT=50; AUTHOR=""; REVIEWER=""; PROJECT=""; BLOCKED=""; FORMAT="text"
+REPO=""; DAYS=14; LIMIT=50; AUTHOR=""; REVIEWER=""; PROJECT=""; BLOCKED=""; FORMAT="text"; ARCHIVE_DIR=""
 WORKTREES=()
 
 usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -61,6 +68,7 @@ while [ $# -gt 0 ]; do
     --worktree) WORKTREES+=("${2:-}"); shift 2 ;;
     --blocked)  BLOCKED="${2:-}"; shift 2 ;;
     --format)   FORMAT="${2:-}"; shift 2 ;;
+    --archive-dir) ARCHIVE_DIR="${2:-}"; shift 2 ;;
     -h|--help)  usage; exit 0 ;;
     *)          usage >&2; die "unknown flag $1" ;;
   esac
@@ -91,6 +99,7 @@ if [ -z "$REPO" ]; then
       || die "could not detect --repo; pass --repo OWNER/NAME"
   fi
 fi
+[ -n "$ARCHIVE_DIR" ] || ARCHIVE_DIR="$ATELIER_CONFIG_DIR/state/task-logs"
 [ -n "$AUTHOR" ] || AUTHOR="$(env GH_CONFIG_DIR="$ATELIER_CONFIG_DIR/gh/author" gh api user --jq .login 2>/dev/null)" || true
 [ -n "$REVIEWER" ] || REVIEWER="$(env GH_CONFIG_DIR="$ATELIER_CONFIG_DIR/gh/reviewer" gh api user --jq .login 2>/dev/null)" || true
 [ -n "$AUTHOR" ] && [ -n "$REVIEWER" ] || die "could not resolve --author / --reviewer"
@@ -101,6 +110,40 @@ since="$(date -u -d "-$DAYS days" +%Y-%m-%d 2>/dev/null || date -u -v-"${DAYS}"d
 prs_json="$(gh pr list --repo "$REPO" --state merged --search "merged:>=$since" --limit "$LIMIT" \
   --json number,headRefName,author,createdAt,mergedAt,mergedBy,reviews,comments 2>/dev/null)" \
   || die "gh pr list failed for $REPO"
+
+# ---------- archived task logs (local, read-only) ----------
+
+arch="[]"
+if [ -d "$ARCHIVE_DIR/$REPO" ]; then
+  while IFS=$'\t' read -r num br created; do
+    [ -n "$num" ] || continue
+    aid="${br#task/}"; aid="${aid%%-*}"
+    printf '%s' "$aid" | grep -Eq '^[0-9]+[a-z]?$' || continue
+    adir=""; fallback=""
+    for d in "$ARCHIVE_DIR/$REPO/$aid"/*/; do
+      [ -f "${d}meta.json" ] || continue
+      mpr="$(jq -r '.pr // ""' "${d}meta.json" 2>/dev/null)" || continue
+      if [ "$mpr" = "$num" ]; then adir="${d%/}"; elif [ -z "$mpr" ]; then fallback="${d%/}"; fi
+    done
+    [ -n "$adir" ] || adir="$fallback"
+    [ -n "$adir" ] || continue
+    attempts=0
+    for f in "$adir"/*-[0-9][0-9].md; do [ -f "$f" ] && attempts=$((attempts + 1)); done
+    claim=""
+    [ -f "$adir/subagents.jsonl" ] && claim="$(jq -r 'select(.event == "start") | .ts' "$adir/subagents.jsonl" 2>/dev/null | head -n 1)"
+    c2p=null
+    case "$claim" in ''|*[!0-9]*) ;; *)
+      created_epoch="$(printf '%s' "$created" | jq -R 'try fromdateiso8601 catch empty' 2>/dev/null)"
+      case "$created_epoch" in ''|*[!0-9]*) ;; *) [ "$created_epoch" -ge "$claim" ] && c2p=$((created_epoch - claim)) ;; esac ;;
+    esac
+    hold=""
+    [ -f "$adir/decisions.jsonl" ] && hold="$(jq -R -r 'fromjson? | select(type == "object" and .kind == "auto-merge-held") | ((.guardrails // [])[0] // empty)' \
+      "$adir/decisions.jsonl" 2>/dev/null | tail -n 1)"
+    case "$hold" in forbidden) hold=protected ;; review) hold=reviewer ;; esac
+    arch="$(printf '%s' "$arch" | jq -c --argjson n "$num" --argjson a "$attempts" --argjson c "$c2p" --arg h "$hold" \
+      '. + [{number: $n, attempts: $a, claim_to_pr_secs: $c, hold: (if $h == "" then null else $h end)}]')"
+  done < <(printf '%s' "$prs_json" | jq -r '.[] | select(.headRefName | startswith("task/")) | [.number, .headRefName, .createdAt] | @tsv')
+fi
 
 # Waiver / approval phrases mirror kind_phrases() in scripts/atelier-size-waiver (kept in sync by
 # hand: that script is a high-risk path and is not edited by this helper).
@@ -119,12 +162,16 @@ read -r -d '' METRICS_JQ <<'JQ_EOF' || true
       | ([ $rv[] | select(.state == "COMMENTED" or .state == "CHANGES_REQUESTED") | .author.login // "" | select(. != $author and . != $reviewer) ]
          + [ (.comments // [])[] | .author.login // "" | select(. != $author and . != $reviewer) ]) as $foreign
       | ([ $rv[] | select((.author.login // "") == $reviewer and (.state == "APPROVED" or v1_approve)) ] | length) as $appr
+      | .number as $num
+      | ([ $arch[] | select(.number == $num) ] | first // null) as $a
       | ((.author.login // "") == $author and $appr > 0 and ($foreign | length) == 0
          and (.mergedBy.login // "") == $author and ($size | not) and ($prot | not)) as $auto
-      | { number, auto: $auto,
+      | { number, auto: $auto, archived: ($a != null), att: $a.attempts, c2p: $a.claim_to_pr_secs,
+          rec: ($a != null and $a.hold != null and ($auto | not)),
           secs: ((.mergedAt | fromdateiso8601) - (.createdAt | fromdateiso8601)),
           rc: ([ $rv[] | select((.author.login // "") == $reviewer and is_rc) ] | length),
           hold: (if $auto then null
+                 elif $a != null and $a.hold != null then $a.hold
                  elif $size then "size"
                  elif $prot then "protected"
                  elif $lastrev != null and ($lastrev | is_rc) then "reviewer"
@@ -140,9 +187,18 @@ read -r -d '' METRICS_JQ <<'JQ_EOF' || true
       operator: ($rows | map(select(.auto | not)) | length),
       holds: ($rows | map(.hold | select(. != null)) | group_by(.) | map({key: .[0], value: length}) | from_entries),
       rc_total: ($rows | map(.rc) | add // 0),
-      rc_prs: ($rows | map(select(.rc > 0)) | length) }
+      rc_prs: ($rows | map(select(.rc > 0)) | length),
+      archived: ($rows | map(select(.archived)) | length),
+      claim_to_pr_n: ($rows | map(.c2p | select(. != null)) | length),
+      claim_to_pr_median_secs: (($rows | map(.c2p | select(. != null)) | sort) as $c
+        | if ($c | length) == 0 then null elif ($c | length) % 2 == 1 then $c[(($c | length) - 1) / 2]
+          else (($c[($c | length) / 2 - 1] + $c[($c | length) / 2]) / 2 | floor) end),
+      attempts_n: ($rows | map(.att | select(. != null)) | length),
+      attempts_avg: (($rows | map(.att | select(. != null))) as $t | if ($t | length) == 0 then null else (($t | add) / ($t | length) * 10 | round) / 10 end),
+      attempts_reset: ($rows | map(select(.att != null and .att > 3)) | length),
+      holds_recorded: ($rows | map(select(.rec)) | length) }
 JQ_EOF
-metrics="$(printf '%s' "$prs_json" | jq -c --arg author "$AUTHOR" --arg reviewer "$REVIEWER" --argjson days "$DAYS" "$METRICS_JQ")" || die "cannot parse PR JSON"
+metrics="$(printf '%s' "$prs_json" | jq -c --argjson arch "$arch" --arg author "$AUTHOR" --arg reviewer "$REVIEWER" --argjson days "$DAYS" "$METRICS_JQ")" || die "cannot parse PR JSON"
 
 # ---------- in-flight worktrees (local only) ----------
 
@@ -192,10 +248,12 @@ printf '%s' "$out" | jq -r '
   "▶ Loop metrics (last \(.days) days, \(.prs) task PRs)",
   (if .prs == 0 then "  no merged task PRs in the window"
    else
-     "  PR open→merge: median \(.median_secs | dur) · " + (if .p90_secs != null then "p90 \(.p90_secs | dur)" else "max \(.max_secs | dur)" end),
+     "  PR open→merge: median \(.median_secs | dur) · " + (if .p90_secs != null then "p90 \(.p90_secs | dur)" else "max \(.max_secs | dur)" end)
+       + (if .claim_to_pr_n > 0 then " · claim→PR median \(.claim_to_pr_median_secs | dur) (\(.claim_to_pr_n)/\(.prs) archived)" else "" end),
      "  Auto-merged: \(.auto)/\(.prs) (\(.auto * 100 / .prs | floor)%) · operator: \(.operator)"
-       + (if .operator > 0 then " — " + ([.holds | to_entries[] | "\(.key) \(.value)"] | join(", ")) + " (inferred)" else "" end),
+       + (if .operator > 0 then " — " + ([.holds | to_entries[] | "\(.key) \(.value)"] | join(", ")) + (if .archived > 0 then " (\(.holds_recorded) recorded, \(.operator - .holds_recorded) inferred)" else " (inferred)" end) else "" end),
      "  Review cycles: \((.rc_total / .prs * 10 | round) / 10) request-changes/PR · \(.rc_prs)/\(.prs) PRs had ≥1"
+       + (if .attempts_n > 0 then " · retries: \(.attempts_avg) avg attempts, \(.attempts_reset) reset" else "" end)
    end),
   "  In flight: " + (if (.in_flight | length) == 0 then "none" else
       ([.in_flight[] | "#\(.id) claimed \(.claim_age_secs | dur) ago, attempts \(.attempts)/6" + (if .reset then " (reset)" else "" end)] | join("; ")) end)

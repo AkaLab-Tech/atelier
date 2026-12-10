@@ -80,7 +80,7 @@ Two independent kinds of blocked, always checked regardless of `BACKEND`:
 
 ### 6. Loop metrics (#848)
 
-Run `atelier-loop-metrics --worktree <path> [--worktree <path> ...] --blocked <N>` **once**, after section 4, passing the `task/*` worktree paths already gathered in section 2 (no second `git wt list`) and the hard-stopped count from section 4's `gh issue list` (omit `--blocked` if that call failed). Use its text output verbatim as the `▶ Loop metrics` block (at most 5 lines, window in the heading). The helper makes one merged-PR search call plus identity lookups and writes nothing. **Never** list the board or run any `gh project …` / `atelier-project-cache` refresh for this section.
+Run `atelier-loop-metrics --worktree <path> [--worktree <path> ...] --blocked <N>` **once**, after section 4, passing the `task/*` worktree paths already gathered in section 2 (no second `git wt list`) and the hard-stopped count from section 4's `gh issue list` (omit `--blocked` if that call failed). Use its text output verbatim as the `▶ Loop metrics` block (at most 5 lines, window in the heading). The helper makes one merged-PR search call plus identity lookups and writes nothing. It also reads the local task-log archive (`$ATELIER_CONFIG_DIR/state/task-logs/`, written by `atelier-task-log-archive` before a worktree is removed, #874) for the merged PRs in the window: with an archive the lines gain `· claim→PR median <dur> (k/N archived)`, `(R recorded, I inferred)` hold counts and `· retries: <avg> avg attempts, <R> reset`; with none the output is unchanged. The archive read is local-only and adds no `gh` call. **Never** list the board or run any `gh project …` / `atelier-project-cache` refresh for this section.
 
 ## Output format
 
@@ -162,6 +162,7 @@ Use this exact dashboard shape so the operator can grep / scan reliably:
 - If `git wt list` fails (binary missing), report `Worktrees: <git-wt not installed — see /atelier:doctor>` and continue.
 - If a section 5 `gh api graphql` call fails (not authenticated, no network, or the repo has no native sub-issues feature enabled), report `Epics in flight: <unavailable — gh auth status?>` and continue — do not skip the rest of the dashboard over this one section.
 - If `atelier-loop-metrics` fails (not authenticated, no network), render `Loop metrics: <unavailable — gh auth status?>` and finish the dashboard — never abort it.
+- An archive that is missing, empty or unreadable never fails the metrics block: the helper falls back to the inferred values and still writes nothing.
 - The loop metrics helper never lists the board: no `gh project` call and no `atelier-project-cache` refresh, ever.
 
 ## Edge cases
