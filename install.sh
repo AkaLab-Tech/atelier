@@ -1612,6 +1612,9 @@ phase_c_1_setup_project_helper() {
   # #848: atelier-loop-metrics is the read-only per-loop throughput metrics
   # helper behind the `Loop metrics` section of /atelier:status.
   _phase_c_1_symlink_helper atelier-loop-metrics
+  # #874: atelier-task-log-archive copies a worktree's .task-log/ to a local
+  # archive before auto-merge / housekeeping remove it (feeds loop-metrics).
+  _phase_c_1_symlink_helper atelier-task-log-archive
   # M7.1.F27: atelier-pr-size-check enforces the per-PR size budget
   # (AND-gate over lines + files, after exempting tests / lockfiles /
   # migrations). Invoked by pr-author / pr-flow before `gh pr create`
@@ -2075,6 +2078,8 @@ TERMINAL HELPERS (run directly, no `atelier` prefix needed)
                                     measure autonomous merge rate
   atelier-loop-metrics              Read-only per-loop throughput metrics
                                     (PR open->merge, auto vs operator)
+  atelier-task-log-archive          Archive a worktree's .task-log/ before
+                                    removal (historical loop metrics)
   atelier-task-resolve              Resolve which registered project
                                     owns the current cwd
 

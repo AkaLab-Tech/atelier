@@ -191,6 +191,8 @@ This is heuristic — GitHub does not expose a structured "resolved" flag for to
 
 → `held: <N> pending human comment(s) (latest by @<user>)`.
 
+**Recording a held result.** On every `held` decision, when a worktree exists, append an entry to `<worktree>/.task-log/decisions.jsonl` (`{"ts":"<iso>","kind":"auto-merge-held","pr":<NN>,"sha":"<sha>","guardrails":["<name>",...]}`; `<name>` is one of `draft`, `review`, `ci`, `forbidden`, `size`, `comments`, `origin` — the failed guardrails, most decisive first). The archive taken at post-merge cleanup carries it into `atelier-loop-metrics`. A failed append never changes the `held` result.
+
 ## Authorization model — the gate IS the consent
 
 The six guardrails ARE the operator's pre-given authorization. Atelier's contract with the operator is: *"configure the policy, configure the gates, then the chain runs autonomously"*. The operator has already consented to merging by:
@@ -260,6 +262,11 @@ Read `postMergeCleanup` from `<project>/.atelier.json` before running steps 4 an
 Absent block or absent key → treat as `true`. Setting a key to `false` disables that step.
 
 1. **Local worktree removal**. Resolve the branch name from `gh pr view <NN> --json headRefName --jq .headRefName`. Then:
+   First archive the task log (best-effort: a failure never blocks the removal; report it as `Archive: failed — <reason>`):
+   ```bash
+   atelier-task-log-archive --project <project_root> --branch <branch> --reason merged --pr <NN>
+   ```
+   Then:
    ```bash
    git wt rm <branch>
    ```
@@ -337,6 +344,7 @@ Decision: merged | held — <comma-separated failed guardrails>
 
 <if merged>
 Merge commit:  <sha>
+Archive:       <archived → <path> | skipped — <reason> | failed — <reason>>
 Worktree:      <removed | retained at <path>>
 Roadmap:       <found in HISTORY.md | marked [x] | manual follow-up needed>
 Base:          <fast-forwarded origin/<base> → <sha> | skipped — <reason> | disabled>
