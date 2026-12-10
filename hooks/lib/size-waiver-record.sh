@@ -50,9 +50,10 @@ swr_question() {
 # swr_record_path <owner/repo> <NN>
 swr_record_path() { local r="${1/\//__}"; printf '%s/size-waivers/%s__%s.json' "$(_consent_root)" "$r" "$2"; }
 
-# swr_key: print the key, creating it on first use (atomic no-clobber, 0600).
+# swr_key [key-file]: print the key, creating it on first use (atomic no-clobber, 0600).
+# Defaults to the size-waiver key; protected-paths-record.sh passes its own.
 swr_key() {
-  local f t k; f="$(_consent_root)/size-waiver.key"
+  local f t k; f="${1:-$(_consent_root)/size-waiver.key}"
   if [ ! -s "$f" ]; then
     k="$(LC_ALL=C head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" || return 1
     [ "${#k}" -eq 64 ] || return 1
@@ -64,10 +65,10 @@ swr_key() {
   printf '%s' "$k"
 }
 
-# swr_hmac <canonical>
+# swr_hmac <canonical> [key-file]
 swr_hmac() {
   local k h; command -v openssl >/dev/null 2>&1 || return 1
-  k="$(swr_key)" || return 1
+  k="$(swr_key "${2:-}")" || return 1
   h="$(printf '%s' "$1" | openssl dgst -sha256 -hmac "$k" 2>/dev/null | awk '{print $NF}')" || return 1
   [ "${#h}" -eq 64 ] || return 1
   printf '%s' "$h"
