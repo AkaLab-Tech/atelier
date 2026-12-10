@@ -1430,18 +1430,19 @@ _runtime_copy_payload() {
     mkdir -p "$dest/agents/decision-broker"
     cp -p "$src/agents/decision-broker/catalog.json" "$dest/agents/decision-broker/catalog.json"
   fi
-  # atelier-size-waiver sources the selector-record library (#736) from
-  # <plugin root>/hooks/lib/; it needs consent.sh (sourced by it) alongside.
-  if [ -f "$src/hooks/lib/size-waiver-record.sh" ]; then
+  # Helpers load record libraries from <plugin root>/hooks/lib/ via
+  # plugin_root_lib (e.g. atelier-size-waiver, atelier-baseline-override), and
+  # those libraries source their siblings (protected-paths-record ->
+  # size-waiver-record -> consent). Copy every hooks/lib/*.sh so the chains are
+  # closed and a new library never needs another cp line (#895). Only
+  # hooks/lib/ is copied, not the rest of hooks/.
+  if [ -d "$src/hooks/lib" ]; then
     mkdir -p "$dest/hooks/lib"
-    cp -p "$src/hooks/lib/size-waiver-record.sh" "$dest/hooks/lib/size-waiver-record.sh"
-    cp -p "$src/hooks/lib/consent.sh" "$dest/hooks/lib/consent.sh"
-  fi
-  # atelier-baseline-override sources the baseline-override record library (#748).
-  if [ -f "$src/hooks/lib/baseline-override-record.sh" ]; then
-    mkdir -p "$dest/hooks/lib"
-    cp -p "$src/hooks/lib/baseline-override-record.sh" "$dest/hooks/lib/baseline-override-record.sh"
-    cp -p "$src/hooks/lib/consent.sh" "$dest/hooks/lib/consent.sh"
+    local lib
+    for lib in "$src"/hooks/lib/*.sh; do
+      [ -f "$lib" ] || continue
+      cp -p "$lib" "$dest/hooks/lib/$(basename "$lib")"
+    done
   fi
 }
 
