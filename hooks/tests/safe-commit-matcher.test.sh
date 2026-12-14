@@ -473,7 +473,9 @@ run_case gated cwd "$CWD" 'K before ARITH body' \
 run_case gated p "$CWD" 'cd <p> && git commit before ARITH body' \
   "cd $P && git commit -m x; echo $ARITH"
 # The arithmetic double-quoted inside the body. (The whole word quoted,
-# echo "${X:-$((1<<2))}"; K, is a known fail-open gap, see the report.)
+# echo "${X:-$((1<<2))}"; K, is a known fail-open gap: a `<<` inside
+# `$((...))` outside an unquoted `${...}` body is read as a heredoc, the same
+# on main.)
 run_case gated cwd "$CWD" 'echo ${X:-"$((1<<2))"}; K' \
   'echo ${X:-"$((1<<2))"}; '"$K"
 run_case gated cwd "$CWD" 'echo PIPEB; K' \
@@ -512,7 +514,7 @@ run_case gated cwd "$CWD" 'f() { pushd <p>; }; git commit' \
   "f() { pushd $P; }; git commit -m x"
 run_case gated cwd "$CWD" 'multi-line f definition, not called, then K' \
   $'f() {\n  cd '"$P"$'\n  ls\n}\n'"$K"
-run_case gated p "$CWD" 'f() { cd <p>; }; f; git commit' \
+run_case unres - "$CWD" 'f() { cd <p>; }; f; git commit (a cd function call leaves the directory unresolved)' \
   "f() { cd $P; }; f; git commit -m x"
 run_case gated p "$CWD" 'f() { cd <p>; git commit -m x; }; f' \
   "f() { cd $P; git commit -m x; }; f"
@@ -524,6 +526,50 @@ run_case gated cwd "$CWD" 'f() { cd <p>; }; (f); git commit (subshell call does 
   "f() { cd $P; }; (f); git commit -m x"
 run_case gated p "$CWD" '{ cd <p>; git commit; } (brace group still applies)' \
   "{ cd $P; git commit -m x; }"
+
+echo "#508 cycle 3 — calls of functions whose body did not change directory"
+run_case gated p "$CWD" 'log() { echo hi; }; cd <p> && log x && git commit' \
+  "log() { echo hi; }; cd $P && log x && git commit -m y"
+run_case gated p "$CWD" 'run() { "$@"; }; cd <p>; run git commit' \
+  'run() { "$@"; }; '"cd $P; run git commit -m y"
+run_case gated p "$CWD" 'die() { ...; exit 1; }; cd <p> || die no; git commit' \
+  'die() { echo "$1"; exit 1; }; '"cd $P || die no; git commit -m y"
+run_case gated p "$CWD" 'f() { echo a; }; (cd <p> && f && git commit)' \
+  "f() { echo a; }; (cd $P && f && git commit -m y)"
+run_case gated p "$CWD" 'multi-line script with a log() helper, cd <p>, log start, git add, git commit' \
+  $'log() { echo "$1"; }\ncd '"$P"$'\nlog start\ngit add -A\ngit commit -m y'
+run_case gated p "$CWD" 'f() { echo a; }; pushd <p>; f; git commit' \
+  "f() { echo a; }; pushd $P; f; git commit -m x"
+run_case gated p "$CWD" 'f() { echo a; }; if cd <p>; then f; git commit; fi' \
+  "f() { echo a; }; if cd $P; then f; git commit -m x; fi"
+run_case gated p "$CWD" 'b() { (cd <q> && ls); }; cd <p> && b && git commit' \
+  "b() { (cd $Q && ls); }; cd $P && b && git commit -m x"
+run_case gated p "$TMP" 'start dir without package.json, log() helper, cd <p> && log x && git commit' \
+  "log() { echo hi; }; cd $P && log x && git commit -m y"
+
+echo "#508 cycle 3 — calls of functions whose body changed directory"
+run_case unres - "$CWD" 'f() { pushd <p>; }; f; git commit' \
+  "f() { pushd $P; }; f; git commit -m x"
+run_case unres - "$CWD" 'f() { popd; }; f; git commit' \
+  'f() { popd; }; f; git commit -m x'
+run_case unres - "$CWD" 'f() { cd <p>; }; X=1 f; git commit' \
+  "f() { cd $P; }; X=1 f; git commit -m x"
+run_case unres - "$CWD" 'f() { cd <p>; }; f >/dev/null; git commit' \
+  "f() { cd $P; }; f >/dev/null; git commit -m x"
+run_case unres - "$CWD" 'g() { f; }; f() { cd <p>; }; g; git commit (a function calling a cd function)' \
+  "f() { cd $P; }; g() { f; }; g; git commit -m x"
+run_case unres - "$CWD" 'f defined twice, one definition cd, f; git commit' \
+  "f() { echo a; }; f() { cd $P; }; f; git commit -m x"
+run_case unres - "$CWD" 'function f { cd <p>; }; f; git commit' \
+  "function f { cd $P; }; f; git commit -m x"
+run_case gated p "$CWD" 'f() { cd <p>; }; f; git -C <p> commit' \
+  "f() { cd $P; }; f; git -C $P commit -m x"
+run_case gated p "$CWD" 'f() { cd <q>; }; f; cd <p> && git commit' \
+  "f() { cd $Q; }; f; cd $P && git commit -m x"
+run_case gated p "$CWD" 'f() { cd <q>; }; cd <p>; echo f; git commit (name as argument is not a call)' \
+  "f() { cd $Q; }; cd $P; echo f; git commit -m x"
+run_case gated cwd "$CWD" 'function f { cd <p>; }; git commit (not called)' \
+  "function f { cd $P; }; git commit -m x"
 
 echo "#508 cycle 1 — time bounds (loose, like the existing one)"
 BIGMSG="$(head -c 18000 /dev/zero | tr '\0' 'a')"

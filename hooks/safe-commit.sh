@@ -144,9 +144,11 @@ fi
 #      restores the previous base. A non-literal target, `pushd` without a
 #      plain directory, or `popd` with no `pushd` leaves the base unresolved
 #      (refused below, never `$PWD`). The base changes in a function body
-#      (`name() { … }`, found by the `{` after an empty `()` up to its `}`) are
+#      (`name() { … }` or `function name { … }`, found by the `{` up to its `}`) are
 #      undone at its `}`: defining a function does not move the base; calling
-#      it by name (`name`, as a command) moves it to where the body left it.
+#      by name (`name`, as a command) a function whose body ran `cd`, `pushd`
+#      or `popd` in its own shell (not inside a `( … )` of the body) leaves the
+#      base unresolved; a body that changes no directory leaves it alone.
 #   5. Run time: a pre-filter exits early when `commit` is not a substring of
 #      the command with quotes and backslashes removed; matching runs in byte
 #      mode (`LC_ALL=C`, restored before the gate); the lexer scans for closing
@@ -1017,8 +1019,8 @@ tgt_fail() {
 resolve_commit_targets() {
   local base braw rec i n j v f ok cur raw pok fd=0 pr="" prev=""
   local fbase=() fbraw=() fpsp=() fsub=() fnest=() fname=() fsp=0 lname="" fdn=""
-  local fnn=() fnb=() fnr=() fnk=0
-  local bstack=() rstack=() psstack=() sp=0 pstack=() prstack=() psp=0 s cmd
+  local fcd=() fnn=() fnk=0
+  local bstack=() rstack=() psstack=() sp=0 pstack=() prstack=() psp=0 s fs0 cmd ccmd chg
   base="$(cd "$PWD" 2>/dev/null && pwd)" || base="$PWD"
   braw=""
   TGT_DIR=""
@@ -1066,16 +1068,17 @@ resolve_commit_targets() {
     esac
     cf_split "${rec#S}"
     lname=""
-    [ "$SW_N" = 1 ] && lname="${SW_T[0]}"
+    [ "$SW_N" -ge 1 ] && lname="${SW_T[SW_N-1]}"
     if [ "$fsp" -gt 0 ] && [ "${SW_T[0]:-}" = "}" ]; then
       fnest[fsp-1]=$((fnest[fsp-1] - 1))
       if [ "${fnest[fsp-1]}" -le 0 ]; then
         fsp=$((fsp - 1))
-        # A later call `name` ends in the base the body left.
-        fnn[fnk]="${fname[fsp]}"
-        fnb[fnk]="$base"
-        fnr[fnk]="$braw"
-        fnk=$((fnk + 1))
+        # A later call `name` leaves the base unresolved when the body changed directory.
+        if [ "${fcd[fsp]:-0}" = 1 ]; then
+          fnn[fnk]="${fname[fsp]}"
+          fnk=$((fnk + 1))
+        fi
+        fcd[fsp]=0
         base="${fbase[fsp]}"
         braw="${fbraw[fsp]}"
         psp="${fpsp[fsp]}"
@@ -1087,17 +1090,27 @@ resolve_commit_targets() {
     # Skip leading reserved/prefix words so `if cd p; then …`, `while cd p`
     # and `{ cd p; … }` update the base like a bare `cd p`.
     s=0
+    fs0=0
     while [ "$s" -lt "$SW_N" ]; do
       case "${SW_T[s]}" in
+        function)
+          # `function name {` is the other spelling of `name() {`.
+          [ $((s + 2)) -lt "$SW_N" ] && [ "${SW_T[s+2]}" = '{' ] || break
+          fd=1
+          fdn="${SW_T[s+1]}"
+          s=$((s + 2))
+          fs0=$s
+          ;;
         '{')
           # `name() {` opens a function body: the base changes in it are undone
           # at its closing `}`. Any other `{` only counts nesting within it.
-          if [ "$fd" = 1 ] && [ "$s" = 0 ]; then
+          if [ "$fd" = 1 ] && [ "$s" = "$fs0" ]; then
             fbase[fsp]="$base"
             fbraw[fsp]="$braw"
             fpsp[fsp]="$psp"
             fsub[fsp]="$sp"
             fnest[fsp]=1
+            fcd[fsp]=0
             fname[fsp]="$fdn"
             fsp=$((fsp + 1))
           elif [ "$fsp" -gt 0 ]; then
@@ -1112,12 +1125,24 @@ resolve_commit_targets() {
     fd=0
     cmd=""
     [ "$s" -lt "$SW_N" ] && cmd="${SW_T[s]}"
+    # Calling a function whose body changed directory leaves the base unresolved;
+    # a cd/pushd/popd (or such a call) in a body's own shell marks that body.
+    chg=0
+    case "$cmd" in cd | pushd | popd) chg=1 ;; esac
+    ccmd=""
+    for ((j = s; j < SW_N; j++)); do
+      case "${SW_T[j]}" in [A-Za-z_]*=*) continue ;; esac
+      ccmd="${SW_T[j]}"
+      break
+    done
     for ((j = 0; j < fnk; j++)); do
-      if [ -n "$cmd" ] && [ "${fnn[j]}" = "$cmd" ]; then
-        base="${fnb[j]}"
-        braw="${fnr[j]}"
+      if [ -n "$ccmd" ] && [ "${fnn[j]}" = "$ccmd" ] && [ "${CF_REC[i+1]:-}" != "(" ]; then
+        chg=1
+        base=""
+        braw="call to $ccmd (its body changes directory)"
       fi
     done
+    if [ "$chg" = 1 ] && [ "$fsp" -gt 0 ] && [ "$sp" = "${fsub[fsp-1]}" ]; then fcd[fsp-1]=1; fi
     if [ "$cmd" = popd ]; then
       pok=1
       for ((j = s + 1; j < SW_N; j++)); do
