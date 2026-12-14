@@ -461,6 +461,70 @@ run_case none - "$CWD" "heredoc data with commit text" \
 run_case gated cwd "$CWD" "commit after a heredoc whose data has commit text" \
   $'cat <<EOF\ngit commit -m y\nEOF\n'"$K"
 
+echo "#508 cycle 2 — arithmetic / heredoc-operator bodies stay readable"
+ARITH='${X:-$((1<<2))}'
+PIPEB='${X:-$(echo ls | bash)}'
+run_case gated cwd "$CWD" 'echo ARITH; K' \
+  "echo $ARITH; $K"
+run_case gated p "$CWD" 'echo ARITH; cd <p> && git commit' \
+  "echo $ARITH; cd $P && git commit -m x"
+run_case gated cwd "$CWD" 'K before ARITH body' \
+  "$K; echo $ARITH"
+run_case gated p "$CWD" 'cd <p> && git commit before ARITH body' \
+  "cd $P && git commit -m x; echo $ARITH"
+# The arithmetic double-quoted inside the body. (The whole word quoted,
+# echo "${X:-$((1<<2))}"; K, is a known fail-open gap, see the report.)
+run_case gated cwd "$CWD" 'echo ${X:-"$((1<<2))"}; K' \
+  'echo ${X:-"$((1<<2))"}; '"$K"
+run_case gated cwd "$CWD" 'echo PIPEB; K' \
+  "echo $PIPEB; $K"
+run_case gated p "$CWD" 'echo PIPEB; cd <p> && git commit' \
+  "echo $PIPEB; cd $P && git commit -m x"
+run_case gated cwd "$CWD" 'K before PIPEB body' \
+  "$K; echo $PIPEB"
+run_case gated p "$CWD" 'cd <p> && git commit before PIPEB body' \
+  "cd $P && git commit -m x; echo $PIPEB"
+run_case gated cwd "$CWD" 'echo ${X:-$(bash -c "echo (")}; K' \
+  'echo ${X:-$(bash -c "echo (")}; '"$K"
+run_case gated p "$CWD" 'echo ${X:-$(bash -c "echo (")}; cd <p> && git commit' \
+  'echo ${X:-$(bash -c "echo (")}; '"cd $P && git commit -m x"
+run_case gated cwd "$CWD" 'real heredoc inside the body $(...), then K' \
+  $'echo ${X:-$(cat <<E\ndata\nE\n)}; '"$K"
+run_case gated cwd "$CWD" 'outer heredoc on the same line as a body, commit text as data, then K' \
+  $'cat <<E ${X:-$((1<<2))}\ngit commit -m y\nE\n'"$K"
+
+echo "#508 cycle 2 — real commits inside a body"
+run_case gated cwd "$CWD" 'echo ${X:-$(echo git commit -m x | bash)}' \
+  'echo ${X:-$(echo git commit -m x | bash)}'
+run_case gated cwd "$CWD" 'body with bash <<EOF carrying a commit' \
+  $'echo ${X:-$(bash <<EOF\ngit commit -m x\nEOF\n)}'
+run_case unres - "$CWD" 'pipe-form commit body, then cd <p> && git commit' \
+  'echo ${X:-$(echo git commit -m x | bash)}; '"cd $P && git commit -m x"
+
+echo "#508 cycle 2 — two bodies, the first unreadable"
+run_case gated cwd "$CWD" 'two bodies (first unreadable), then K' \
+  'echo ${X:-$(date}; echo ${Y:-$((1<<2))}; '"$K"
+
+echo "#508 cycle 2 — function definitions do not change the outer directory"
+run_case gated cwd "$CWD" 'f() { cd <p> && ls; }; git commit' \
+  "f() { cd $P && ls; }; git commit -m x"
+run_case gated cwd "$CWD" 'f() { pushd <p>; }; git commit' \
+  "f() { pushd $P; }; git commit -m x"
+run_case gated cwd "$CWD" 'multi-line f definition, not called, then K' \
+  $'f() {\n  cd '"$P"$'\n  ls\n}\n'"$K"
+run_case gated p "$CWD" 'f() { cd <p>; }; f; git commit' \
+  "f() { cd $P; }; f; git commit -m x"
+run_case gated p "$CWD" 'f() { cd <p>; git commit -m x; }; f' \
+  "f() { cd $P; git commit -m x; }; f"
+run_case unres - "$CWD" 'f() { cd "$W"; }; f; git commit' \
+  'f() { cd "$W"; }; f; git commit -m x'
+run_case gated cwd "$CWD" 'f() { { cd <p>; }; ls; }; git commit' \
+  "f() { { cd $P; }; ls; }; git commit -m x"
+run_case gated cwd "$CWD" 'f() { cd <p>; }; (f); git commit (subshell call does not leak)' \
+  "f() { cd $P; }; (f); git commit -m x"
+run_case gated p "$CWD" '{ cd <p>; git commit; } (brace group still applies)' \
+  "{ cd $P; git commit -m x; }"
+
 echo "#508 cycle 1 — time bounds (loose, like the existing one)"
 BIGMSG="$(head -c 18000 /dev/zero | tr '\0' 'a')"
 t0=$SECONDS
