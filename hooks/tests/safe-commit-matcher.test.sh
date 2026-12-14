@@ -15,6 +15,9 @@
 #           `target-unresolved` block log entry
 #   bypass= exit 2 with the #277 gate-bypass refusal (not target-unresolved)
 #
+# #508 adds the interpreter / parameter-expansion / pushd / chunk-boundary /
+# run-time / LC_ALL cases further down.
+#
 # bash-3.2 compatible. Run:  hooks/tests/safe-commit-matcher.test.sh
 # Exit: 0 = all assertions pass, 1 = at least one failed.
 
@@ -74,10 +77,16 @@ run_case() {
   local payload out rc logf
   rm -f "$P/marker" "$Q/marker" "$CWD/marker"
   rm -rf "$LOGS"
-  payload="$(jq -cn --arg c "$cmd" '{tool_name:"Bash", tool_input:{command:$c}}')"
+  if [ -n "${RC_RAW_PAYLOAD:-}" ]; then
+    payload="$RC_RAW_PAYLOAD"
+  else
+    payload="$(jq -cn --arg c "$cmd" '{tool_name:"Bash", tool_input:{command:$c}}')"
+  fi
+  # RC_ENV: optional `env` arguments (no spaces in values), e.g. "-u LC_ALL".
+  # shellcheck disable=SC2086
   out="$(
     cd "$cwd" || exit 99
-    CLAUDE_PLUGIN_ROOT="$REPO_ROOT" CLAUDE_PROJECT_DIR="$LOGS" \
+    env ${RC_ENV:-} CLAUDE_PLUGIN_ROOT="$REPO_ROOT" CLAUDE_PROJECT_DIR="$LOGS" \
       bash "$HOOK" <<<"$payload" 2>&1 >/dev/null
   )"
   rc=$?
@@ -207,11 +216,137 @@ run_case none - "$CWD" "heredoc into bash without a commit does not trigger" \
 run_case none - "$CWD" "cat heredoc body mentioning a commit does not trigger" \
   $'cat <<EOF\ngit -C /x commit\nEOF'
 
+echo "#508 — interpreter inline/stdin code carrying a commit"
+run_case gated p "$CWD" "python3 -c with os.system" \
+  "python3 -c \"import os; os.system('git -C $P commit -m x')\""
+run_case gated p "$CWD" "python3 - <<'PY' heredoc" \
+  $'python3 - <<\'PY\'\nimport os\nos.system("git -C '"$P"$' commit -m x")\nPY'
+run_case gated p "$CWD" "heredoc into python3 without -" \
+  $'python3 <<\'PY\'\nimport os\nos.system("git -C '"$P"$' commit -m x")\nPY'
+run_case gated p "$CWD" "node -e child_process" \
+  "node -e \"require('child_process').execSync('git -C $P commit -m x')\""
+run_case gated p "$CWD" "ruby -e system" \
+  "ruby -e \"system('git -C $P commit -m x')\""
+run_case gated p "$CWD" "perl -e system" \
+  "perl -e \"system('git -C $P commit -m x')\""
+run_case gated p "$CWD" "echo '...' | node" \
+  "echo \"require('child_process').execSync('git -C $P commit -m x')\" | node"
+run_case unres - "$CWD" "python3 -c with a non-literal -C target" \
+  "python3 -c \"import os; os.system('git -C \$W commit -m x')\""
+run_case gated cwd "$CWD" "python3 -c with no -C gates \$PWD" \
+  "python3 -c \"import os; os.system('git commit -m x')\""
+run_case none - "$CWD" "python3 -c 'print(1)'" \
+  "python3 -c 'print(1)'"
+run_case none - "$CWD" "python3 script.py" \
+  "python3 script.py"
+run_case none - "$CWD" "node -e mentioning only git log" \
+  "node -e \"console.log('git log')\""
+
+echo "#508 — parameter expansion with a command substitution"
+run_case gated p "$CWD" 'unquoted ${X:-$(git -C <p> commit)}' \
+  "echo \${X:-\$(git -C $P commit -m x)}"
+run_case gated p "$CWD" 'double-quoted "${X:-$(git -C <p> commit)}"' \
+  "echo \"\${X:-\$(git -C $P commit -m x)}\""
+run_case none - "$CWD" "echo '\${X:-x}' (single-quoted, inert)" \
+  "echo '\${X:-x}'"
+
+echo "#508 — pushd / popd / reserved words resolve the target"
+run_case gated p "$CWD" "pushd <p> && git commit" \
+  "pushd $P && git commit -m x"
+run_case gated p "$CWD" "if cd <p>; then git commit; fi" \
+  "if cd $P; then git commit -m x; fi"
+run_case gated p "$CWD" "while cd <p>; do git commit; break; done" \
+  "while cd $P; do git commit -m x; break; done"
+run_case gated p "$CWD" "{ cd <p>; git commit; }" \
+  "{ cd $P; git commit -m x; }"
+run_case gated p "$CWD" "cd <p> && pushd <q> && popd && git commit (popd restores)" \
+  "cd $P && pushd $Q && popd && git commit -m x"
+run_case unres - "$CWD" 'pushd "$W" && git commit' \
+  'pushd "$W" && git commit -m x'
+run_case unres - "$CWD" 'if cd "$W"; then git commit; fi' \
+  'if cd "$W"; then git commit -m x; fi'
+run_case unres - "$CWD" "popd with no matching pushd" \
+  "popd && git commit -m x"
+run_case unres - "$CWD" "pushd with no argument" \
+  "pushd && git commit -m x"
+run_case unres - "$CWD" "pushd +1" \
+  "pushd +1 && git commit -m x"
+
+echo "#508 — split spellings of commit"
+run_case gated p "$CWD" "git co''mmit" \
+  "git -C $P co''mmit -m x"
+run_case gated p "$CWD" "git co\\mmit" \
+  "git -C $P co\\mmit -m x"
+
+echo "#508 — regressions found during implementation"
+run_case gated p "$CWD" "com\\<newline>mit (line continuation inside the word)" \
+  $'git -C '"$P"$' com\\\nmit -m x'
+
+# Invalid bytes before the commit, LC_ALL unset, a UTF-8 LANG. The payload is
+# written by hand because jq would normalise the bytes.
+RC_RAW_PAYLOAD="$(printf '{"tool_name":"Bash","tool_input":{"command":"echo \377\376 && git -C %s commit -m x"}}' "$P")"
+RC_ENV="-u LC_ALL LANG=en_US.UTF-8"
+run_case gated p "$CWD" "invalid bytes before the commit, LC_ALL unset, UTF-8 LANG" ""
+RC_ENV=""
+RC_RAW_PAYLOAD=""
+
+BODY="$(yes 'echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' | head -n 220)"
+BIGCMD="git -C $P commit -m x"$'\n'"$BODY"
+echo "  (18 KB command: ${#BIGCMD} bytes)"
+t0=$SECONDS
+run_case gated p "$CWD" "commit on line 1 followed by an 18 KB body" "$BIGCMD"
+elapsed=$((SECONDS - t0))
+if [ "$elapsed" -le 20 ]; then
+  pass "18 KB command finished in ${elapsed}s (bound 20s)"
+else
+  fail "18 KB command took ${elapsed}s (bound 20s)"
+fi
+
+LONGW="$(head -c 1100 /dev/zero | tr '\0' 'a')"
+run_case gated p "$CWD" ">1024-byte path to bash -c" \
+  "/$LONGW/bash -c 'git -C $P commit -m x'"
+run_case gated p "$CWD" ">1024-byte path to python3 -c" \
+  "/$LONGW/python3 -c \"import os; os.system('git -C $P commit -m x')\""
+
+echo "#508 — double-quoted strings around the 512-byte chunk boundary"
+for n in 509 511 512; do
+  pad="$(head -c "$n" /dev/zero | tr '\0' 'a')"
+  for tok in '$' '`x`' '\"' '\$'; do
+    run_case gated p "$CWD" "dq pad=$n tok=$tok, real commit after the string" \
+      "echo \"$pad$tok\" && git -C $P commit -m x"
+    run_case none - "$CWD" "dq pad=$n tok=$tok, commit text only inside the string" \
+      "echo \"$pad$tok git -C $P commit -m x\""
+  done
+done
+
+echo "#508 — LC_ALL does not leak into the gate"
+R="$TMP/r"
+make_tree "$R"
+cat > "$R/package.json" <<'PKG'
+{ "name": "fixture", "version": "0.0.0", "scripts": { "typecheck": "printf '%s' \"${LC_ALL-UNSET}\" > ./lcall; exit 1" } }
+PKG
+git -C "$R" add -A
+lc_case() {
+  local label="$1" want="$2"; shift 2
+  local payload got
+  rm -f "$R/lcall"
+  payload="$(jq -cn --arg c "git -C $R commit -m x" '{tool_name:"Bash", tool_input:{command:$c}}')"
+  (
+    cd "$CWD" || exit 99
+    env "$@" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" CLAUDE_PROJECT_DIR="$LOGS" \
+      bash "$HOOK" <<<"$payload" >/dev/null 2>&1
+  )
+  got="$(cat "$R/lcall" 2>/dev/null || echo MISSING)"
+  if [ "$got" = "$want" ]; then pass "$label"; else fail "$label — gate saw LC_ALL=[$got], want [$want]"; fi
+}
+lc_case "caller LC_ALL=de_DE.UTF-8 reaches the gate" "de_DE.UTF-8" LC_ALL=de_DE.UTF-8
+lc_case "caller LC_ALL unset stays unset in the gate" "UNSET" -u LC_ALL
+
 echo
 if [ "$fails" -eq 0 ]; then
-  echo "All #504 matcher checks passed."
+  echo "All #504/#508 matcher checks passed."
   exit 0
 else
-  echo "$fails #504 matcher check(s) FAILED."
+  echo "$fails #504/#508 matcher check(s) FAILED."
   exit 1
 fi
