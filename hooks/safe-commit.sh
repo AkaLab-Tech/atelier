@@ -634,6 +634,9 @@ lx_body() {
 
 lx_run() {
   LX_S="$1"
+  # A raw $US byte in the input must not act as a word separator (main's lexer
+  # used \001 there, so a raw \002 was an ordinary character): make it ordinary.
+  case "$LX_S" in *"$US"*) LX_S="${LX_S//"$US"/$'\001'}" ;; esac
   LX_LEN=${#LX_S}
   LX_I=0
   LX_FAIL=0
@@ -1044,7 +1047,9 @@ resolve_commit_targets() {
       ")")
         # `name()` just closed: a `{` right after it opens a function body.
         fd=0
-        [ "$pr" = "(" ] && fd=1
+        if [ "$pr" = "(" ]; then
+          case "$lname" in "" | *[=\$\"\'\`/\\]*) ;; *) fd=1 ;; esac
+        fi
         fdn="$lname"
         if [ "$sp" -gt 0 ]; then
           sp=$((sp - 1))
@@ -1136,7 +1141,7 @@ resolve_commit_targets() {
       break
     done
     for ((j = 0; j < fnk; j++)); do
-      if [ -n "$ccmd" ] && [ "${fnn[j]}" = "$ccmd" ] && [ "${CF_REC[i+1]:-}" != "(" ]; then
+      if [ -n "$ccmd" ] && [ "${fnn[j]}" = "$ccmd" ] && ! { [ "${CF_REC[i+1]:-}" = "(" ] && [ "${CF_REC[i+2]:-}" = ")" ]; }; then
         chg=1
         base=""
         braw="call to $ccmd (its body changes directory)"

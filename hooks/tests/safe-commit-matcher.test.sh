@@ -571,6 +571,44 @@ run_case gated p "$CWD" 'f() { cd <q>; }; cd <p>; echo f; git commit (name as ar
 run_case gated cwd "$CWD" 'function f { cd <p>; }; git commit (not called)' \
   "function f { cd $P; }; git commit -m x"
 
+echo "#508 cycle 4 — calls followed by a group, array assignments, raw \\002"
+EOFMSG=$'-m "$(cat <<\'EOF\'\nfix: thing (x) \'q\' "d"\n# not a comment { } $(a) << git commit -m z\nEOF\n)"'
+GOQ=$'go() {\n  cd '"$Q"$'\n}\ngo\n'
+run_case unres - "$CWD" 'multi-line go() { cd <q> }, go, commit -m "$(date)"' \
+  "$GOQ"'git commit -m "$(date)"'
+run_case unres - "$CWD" 'multi-line go() { cd <q> }, go, commit with heredoc message' \
+  "$GOQ""git commit $EOFMSG"
+run_case unres - "$CWD" 'multi-line go() { cd <q> }, go, commit with backticks in message' \
+  "$GOQ"'git commit -m "fix `date` (x)"'
+run_case unres - "$CWD" 'go() { cd <q>; }; go && (echo hi) && git commit' \
+  "go() { cd $Q; }; go && (echo hi) && git commit -m x"
+run_case unres - "$CWD" 'f() { cd <q>; }; f $(date); git commit' \
+  "f() { cd $Q; }; f \$(date); git commit -m x"
+run_case gated p "$CWD" 'log() { echo hi; }; cd <p> && log a && git commit heredoc' \
+  "log() { echo hi; }; cd $P && log a && git commit $EOFMSG"
+run_case gated p "$CWD" 'log() { echo hi; }; cd <p> && log && (echo hi) && git commit' \
+  "log() { echo hi; }; cd $P && log && (echo hi) && git commit -m x"
+run_case gated p "$CWD" 'f() { cd <q>; }; f() { echo a; }; cd <p>; git commit heredoc' \
+  "f() { cd $Q; }; f() { echo a; }; cd $P; git commit $EOFMSG"
+run_case gated p "$CWD" 'a=() then multi-line { cd <p> } then commit' \
+  $'a=()\n{\n  cd '"$P"$'\n}\ngit commit -m x'
+run_case gated p "$CWD" 'a=(); { cd <p>; }; git commit' \
+  "a=(); { cd $P; }; git commit -m x"
+run_case gated p "$CWD" 'a+=(); { cd <p>; }; git commit' \
+  "a+=(); { cd $P; }; git commit -m x"
+run_case gated p "$CWD" 'declare -a a=(); { cd <p>; }; git commit' \
+  "declare -a a=(); { cd $P; }; git commit -m x"
+run_case gated p "$CWD" 'cd <p> && git add -A && git commit heredoc && git push' \
+  "cd $P && git add -A && git commit $EOFMSG && git push"
+run_case gated p "$CWD" "python3 -c 'print(1)'; cd <p> && git commit heredoc" \
+  "python3 -c 'print(1)'; cd $P && git commit $EOFMSG"
+run_case gated cwd "$CWD" 'git commit heredoc, cwd' \
+  "git commit $EOFMSG"
+run_case none - "$CWD" 'gh pr create --body heredoc with commit text, ${X:-$(git commit)} and python3 -c as data' \
+  $'gh pr create --body "$(cat <<\'EOF\'\nrun git commit -m x (see ${X:-$(git commit)})\npython3 -c \'import os\'\nEOF\n)"'
+run_case unres - "$CWD" 'git -C <p>\002 commit (raw \002 byte is an ordinary character)' \
+  "git -C $P"$'\002'" commit -m x"
+
 echo "#508 cycle 1 — time bounds (loose, like the existing one)"
 BIGMSG="$(head -c 18000 /dev/zero | tr '\0' 'a')"
 t0=$SECONDS
