@@ -116,8 +116,43 @@ fi
 #      `xargs`, `nohup`). Quoted text, heredoc bodies and `--jq` arguments
 #      are single words / dropped, so they never match.
 #   3. When the lexer is unsure (unbalanced quote, unterminated heredoc or
-#      `$(`, nesting too deep) the old glob (`legacy_matches`) decides, so a
-#      real commit is never skipped — running the gate needlessly is accepted.
+#      `$(`, nesting too deep) the text match (`legacy_matches`, any non-word
+#      character after `commit`) decides, so a real commit is never skipped —
+#      running the gate needlessly is accepted. Separately (#508), code the
+#      lexer cannot see into does not make the whole command unsure: the lexed
+#      commits stay authoritative. The body of an unquoted `${…}` is read as a
+#      word (`lx_brace`), not as commands: every character is literal except
+#      quotes, escapes, a nested `${…}` and `$(…)` / backtick parts, which are
+#      lexed (so `git -c …` and `cd` apply there); `}` ends it. A body that
+#      cannot be read (unterminated, too deep, a substitution that fails, a heredoc
+#      left pending) never discards the segments lexed outside it: the outer
+#      result follows the old rule (the body ends at the first `}`) and its text
+#      is kept as an `X` record. The same holds for what only shows up later: a
+#      shell reading stdin, or a `bash -c` / `eval` payload the lexer cannot
+#      read, inside a body keeps the body's text as an `X` record instead of
+#      making the whole command unsure. An interpreter (python/node/ruby/perl with inline code `-c`, `-e`, `-p`,
+#      `-E`, `--eval`, `--print`, or a script from stdin: `-`, heredoc, pipe; an
+#      option's argument such as `-r json` does not hide the flag, see
+#      `cf_interpreter_code`) leaves an `X` record with its words (plus the pipe
+#      source and heredoc bodies) in the segment stream. `resolve_commit_targets`
+#      text-matches it (`legacy_matches`) where it runs: the target is its own
+#      `-C`/`--git-dir`/`--work-tree`, resolved against the base in effect there
+#      (cd/pushd/popd/subshells), else that base; an unresolved base refuses
+#      (`target-unresolved`). Two different targets are refused by tgt_note.
+#   4. `cd` and `pushd` set the base for later commits, also after a leading
+#      reserved word (`if cd p; then`, `while cd p; do`, `{ cd p;`); `popd`
+#      restores the previous base. A non-literal target, `pushd` without a
+#      plain directory, or `popd` with no `pushd` leaves the base unresolved
+#      (refused below, never `$PWD`). The base changes in a function body
+#      (`name() { … }` or `function name { … }`, found by the `{` up to its `}`) are
+#      undone at its `}`: defining a function does not move the base; calling
+#      by name (`name`, as a command) a function whose body ran `cd`, `pushd`
+#      or `popd` in its own shell (not inside a `( … )` of the body) leaves the
+#      base unresolved; a body that changes no directory leaves it alone.
+#   5. Run time: a pre-filter exits early when `commit` is not a substring of
+#      the command with quotes and backslashes removed; matching runs in byte
+#      mode (`LC_ALL=C`, restored before the gate); the lexer scans for closing
+#      delimiters in bounded chunks (`lx_find`) instead of copying the tail.
 #
 # The target tree is resolved from the matched segment and FAILS CLOSED: a
 # value carrying an expansion, or a literal path that is not a directory, is
@@ -125,42 +160,69 @@ fi
 # below) instead of validating `$PWD`. Commits in one command that resolve to
 # different trees are refused the same way. A plain `git commit` (no -C, no
 # `cd`) still targets `$PWD`.
+# Any non-word character may follow `commit` (`)`, `"`, `'`, `}`, `;`, …) so
+# `os.system("git commit")`, `$(git commit)` and `${X:-$(git commit)}` match.
+LG_TXT=""
 legacy_matches() {
-  case "$command_str" in
-    *"git commit "*|*"git commit"|*"git commit;"*|*"git commit&"*) return 0 ;;
-    *"git -C "*"commit "*|*"git -C "*"commit"|*"git -C "*"commit;"*|*"git -C "*"commit&"*) return 0 ;;
-    *"--git-dir"*"commit "*|*"--git-dir"*"commit"|*"--git-dir"*"commit;"*|*"--git-dir"*"commit&"*) return 0 ;;
-    *"--work-tree"*"commit "*|*"--work-tree"*"commit"|*"--work-tree"*"commit;"*|*"--work-tree"*"commit&"*) return 0 ;;
+  case "$LG_TXT" in
+    *"git commit"|*"git commit"[!A-Za-z0-9_.-]*) return 0 ;;
+    *"git -C "*"commit"|*"git -C "*"commit"[!A-Za-z0-9_.-]*) return 0 ;;
+    *"--git-dir"*"commit"|*"--git-dir"*"commit"[!A-Za-z0-9_.-]*) return 0 ;;
+    *"--work-tree"*"commit"|*"--work-tree"*"commit"[!A-Za-z0-9_.-]*) return 0 ;;
   esac
   return 1
 }
 
-US=$'\001'
+# Not \001: bash 3.2 does not split on it when it is in IFS.
+US=$'\002'
 TAB=$'\t'
 SQ=$'\047'
 LX_S=""
 LX_I=0
+LX_LEN=0
+LX_POS=-1
 LX_FAIL=0
 LX_DEPTH=0
 LX_OUT=()
 LX_HD=()
 
+# lx_find <char> <start> — set LX_POS to the index of the first <char> at or
+# after <start> and return 0, or return 1 when there is none. Scans in bounded
+# chunks instead of copying the whole tail of LX_S (that copy made lexing
+# quadratic in the command size).
+lx_find() {
+  local ch="$1" p="$2" chunk head
+  LX_POS=-1
+  while [ "$p" -lt "$LX_LEN" ]; do
+    chunk="${LX_S:p:512}"
+    case "$chunk" in
+      *"$ch"*)
+        head="${chunk%%"$ch"*}"
+        LX_POS=$((p + ${#head}))
+        return 0
+        ;;
+    esac
+    p=$((p + 512))
+  done
+  return 1
+}
+
 # lx_word_end / lx_seg_end act on the calling lx_body frame's locals
-# (w wf winw seg) through bash's dynamic scoping.
+# (w wf winw segw) through bash's dynamic scoping. A segment's words are kept in
+# an array and joined once: appending to one growing string copied it per word.
 # shellcheck disable=SC2154
 lx_word_end() {
-  if [ "$winw" = 1 ]; then
-    if [ -n "$seg" ]; then seg="$seg$US$wf$w"; else seg="$wf$w"; fi
-  fi
+  if [ "$winw" = 1 ]; then segw[${#segw[@]}]="$wf$w"; fi
   w=""
   wf=0
   winw=0
 }
 
 lx_seg_end() {
+  local IFS="$US"
   lx_word_end
-  if [ -n "$seg" ]; then LX_OUT[${#LX_OUT[@]}]="S$seg"; fi
-  seg=""
+  if [ "${#segw[@]}" -gt 0 ]; then LX_OUT[${#LX_OUT[@]}]="S${segw[*]}"; fi
+  segw=()
 }
 
 # Substitution `$( … )` / `` ` … ` ``: its body becomes its own segments
@@ -184,7 +246,7 @@ lx_subst() {
 
 # Consume the bodies of the heredocs registered on the line just finished.
 lx_heredocs() {
-  local n=${#LX_HD[@]} k spec strip quoted delim line rest cmp found
+  local n=${#LX_HD[@]} k spec strip quoted delim line cmp found bstart=$LX_I
   for ((k = 0; k < n; k++)); do
     spec="${LX_HD[k]}"
     strip="${spec%%|*}"
@@ -192,18 +254,14 @@ lx_heredocs() {
     quoted="${spec%%|*}"
     delim="${spec#*|}"
     found=0
-    while [ "$LX_I" -lt "${#LX_S}" ]; do
-      rest="${LX_S:LX_I}"
-      case "$rest" in
-        *$'\n'*)
-          line="${rest%%$'\n'*}"
-          LX_I=$((LX_I + ${#line} + 1))
-          ;;
-        *)
-          line="$rest"
-          LX_I=${#LX_S}
-          ;;
-      esac
+    while [ "$LX_I" -lt "$LX_LEN" ]; do
+      if lx_find $'\n' "$LX_I"; then
+        line="${LX_S:LX_I:LX_POS-LX_I}"
+        LX_I=$((LX_POS + 1))
+      else
+        line="${LX_S:LX_I}"
+        LX_I=$LX_LEN
+      fi
       cmp="$line"
       if [ "$strip" = 1 ]; then
         while [ "${cmp#"$TAB"}" != "$cmp" ]; do cmp="${cmp#"$TAB"}"; done
@@ -220,12 +278,14 @@ lx_heredocs() {
     done
     [ "$found" = 1 ] || LX_FAIL=1
   done
+  # The bodies, raw, for cf_collect (an interpreter may read them as code).
+  LX_OUT[${#LX_OUT[@]}]="H${LX_S:bstart:LX_I-bstart}"
   LX_HD=()
 }
 
 # At `<<` (not `<<<`): read the delimiter word and register the heredoc.
 lx_heredoc_start() {
-  local p=$((LX_I + 2)) len=${#LX_S} strip=0 quoted=0 delim="" ch rest inner
+  local p=$((LX_I + 2)) len=$LX_LEN strip=0 quoted=0 delim="" ch inner
   if [ "${LX_S:p:1}" = "-" ]; then
     strip=1
     p=$((p + 1))
@@ -238,17 +298,14 @@ lx_heredoc_start() {
     case "$ch" in
       ' ' | "$TAB" | $'\n' | ';' | '|' | '&' | '(' | ')' | '<' | '>') break ;;
       "$SQ" | '"')
-        rest="${LX_S:p+1}"
-        case "$rest" in
-          *"$ch"*) inner="${rest%%"$ch"*}" ;;
-          *)
-            LX_FAIL=1
-            return 0
-            ;;
-        esac
+        if ! lx_find "$ch" $((p + 1)); then
+          LX_FAIL=1
+          return 0
+        fi
+        inner="${LX_S:p+1:LX_POS-p-1}"
         delim="$delim$inner"
         quoted=1
-        p=$((p + ${#inner} + 2))
+        p=$((LX_POS + 1))
         ;;
       '\')
         delim="$delim${LX_S:p+1:1}"
@@ -269,10 +326,74 @@ lx_heredoc_start() {
   LX_I=$p
 }
 
-# lx_body <top|paren|btick> — lex from LX_I until EOF / the closing `)` /
-# the closing backtick, appending segment records to LX_OUT.
+# lx_brace <brace|dq> — LX_I at an unquoted `${` (brace) or inside a double-quoted
+# string within one (dq). The body is a word, not a command list: every
+# character is literal except `$(…)` and backtick parts (lexed by lx_subst) and
+# quotes; the first unquoted, unescaped `}` ends a brace body. Returns 1 when
+# the body cannot be read (unterminated, too deep, or a substitution failed).
+LX_BRFAIL=0
+LX_PB=$'["\\\\$`\'}]'
+LX_PD=$'["\\\\$`]'
+LX_PL=$'[\\\\\'"$`~# \t\n;|&()<]'
+# lx_subst writes w/wf/winw of this frame (dynamic scoping); they are discarded.
+# shellcheck disable=SC2034
+lx_brace() {
+  local mode="$1" w="" wf=0 winw=0 c n chunk plain
+  LX_DEPTH=$((LX_DEPTH + 1))
+  [ "$LX_DEPTH" -le 8 ] || return 1
+  if [ "$mode" = brace ]; then LX_I=$((LX_I + 2)); else LX_I=$((LX_I + 1)); fi
+  while [ "$LX_I" -lt "$LX_LEN" ]; do
+    chunk="${LX_S:LX_I:512}"
+    if [ "$mode" = brace ]; then plain="${chunk%%$LX_PB*}"; else plain="${chunk%%$LX_PD*}"; fi
+    if [ -n "$plain" ]; then
+      LX_I=$((LX_I + ${#plain}))
+      continue
+    fi
+    c="${LX_S:LX_I:1}"
+    case "$c" in
+      '\') LX_I=$((LX_I + 2)) ;;
+      "$SQ")
+        lx_find "$SQ" $((LX_I + 1)) || return 1
+        LX_I=$((LX_POS + 1))
+        ;;
+      '"')
+        if [ "$mode" = dq ]; then
+          LX_I=$((LX_I + 1))
+          LX_DEPTH=$((LX_DEPTH - 1))
+          return 0
+        fi
+        lx_brace dq || return 1
+        ;;
+      '}')
+        LX_I=$((LX_I + 1))
+        LX_DEPTH=$((LX_DEPTH - 1))
+        return 0
+        ;;
+      '`')
+        lx_subst btick
+        [ "$LX_FAIL" = 1 ] && return 1
+        ;;
+      '$')
+        n="${LX_S:LX_I+1:1}"
+        if [ "$n" = "(" ]; then
+          lx_subst paren
+          [ "$LX_FAIL" = 1 ] && return 1
+        elif [ "$n" = "{" ] && [ "$mode" = brace ]; then
+          lx_brace brace || return 1
+        else
+          LX_I=$((LX_I + 1))
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+# lx_body <top|paren|btick> — lex from LX_I until EOF / the closing `)` / the
+# closing backtick, appending segment records to LX_OUT.
 lx_body() {
-  local mode="$1" w="" wf=0 winw=0 seg="" c n rest inner len=${#LX_S}
+  local mode="$1" w="" wf=0 winw=0 segw=() c n inner len=$LX_LEN chunk plain
+  local start out0 hd0 dep0 wsave rest adv hdsave=()
   LX_DEPTH=$((LX_DEPTH + 1))
   if [ "$LX_DEPTH" -gt 8 ]; then
     LX_FAIL=1
@@ -284,10 +405,34 @@ lx_body() {
       [ "$mode" = top ] || LX_FAIL=1
       break
     fi
-    c="${LX_S:LX_I:1}"
+    # Runs of ordinary characters and the spaces between them go in bulk
+    # (per-character lexing was seconds on an 18 KB body; every substring of
+    # LX_S costs time in proportion to its size, so words are peeled off the
+    # small chunk instead).
+    chunk="${LX_S:LX_I:512}"
+    plain="${chunk%%$LX_PL*}"
+    if [ -n "$plain" ]; then
+      rest="$chunk"
+      adv=0
+      while :; do
+        w="$w$plain"
+        winw=1
+        rest="${rest:${#plain}}"
+        adv=$((adv + ${#plain}))
+        [ "${rest:0:1}" = " " ] || break
+        lx_word_end
+        rest="${rest:1}"
+        adv=$((adv + 1))
+        plain="${rest%%$LX_PL*}"
+        [ -n "$plain" ] || break
+      done
+      LX_I=$((LX_I + adv))
+      continue
+    fi
+    c="${chunk:0:1}"
     case "$c" in
       '\')
-        n="${LX_S:LX_I+1:1}"
+        n="${chunk:1:1}"
         if [ -z "$n" ]; then
           LX_I=$((LX_I + 1))
         elif [ "$n" = $'\n' ]; then
@@ -299,19 +444,14 @@ lx_body() {
         fi
         ;;
       "$SQ")
-        rest="${LX_S:LX_I+1}"
-        case "$rest" in
-          *"$SQ"*)
-            inner="${rest%%"$SQ"*}"
-            w="$w$inner"
-            winw=1
-            LX_I=$((LX_I + ${#inner} + 2))
-            ;;
-          *)
-            LX_FAIL=1
-            return 0
-            ;;
-        esac
+        if ! lx_find "$SQ" $((LX_I + 1)); then
+          LX_FAIL=1
+          return 0
+        fi
+        inner="${LX_S:LX_I+1:LX_POS-LX_I-1}"
+        w="$w$inner"
+        winw=1
+        LX_I=$((LX_POS + 1))
         ;;
       '"')
         winw=1
@@ -321,6 +461,15 @@ lx_body() {
           if [ "$LX_I" -ge "$len" ]; then
             LX_FAIL=1
             return 0
+          fi
+          # Plain text up to the next special character goes in one step
+          # (a per-character loop was seconds on an 18 KB message).
+          chunk="${LX_S:LX_I:512}"
+          plain="${chunk%%[\"\\\$\`]*}"
+          if [ -n "$plain" ]; then
+            w="$w$plain"
+            LX_I=$((LX_I + ${#plain}))
+            continue
           fi
           c="${LX_S:LX_I:1}"
           case "$c" in
@@ -360,24 +509,48 @@ lx_body() {
         done
         ;;
       '$')
-        n="${LX_S:LX_I+1:1}"
+        n="${chunk:1:1}"
         if [ "$n" = "(" ]; then
           lx_subst paren
         elif [ "$n" = "{" ]; then
-          rest="${LX_S:LX_I}"
-          case "$rest" in
-            *'}'*)
-              inner="${rest%%\}*}}"
-              w="$w$inner"
-              wf=1
-              winw=1
-              LX_I=$((LX_I + ${#inner}))
-              ;;
-            *)
+          # The body is a word (see lx_brace). When it cannot be read, fall back
+          # to the first `}` as before and keep its text as an `X` record.
+          start=$LX_I
+          out0=${#LX_OUT[@]}
+          hd0=${#LX_HD[@]}
+          dep0=$LX_DEPTH
+          wsave="$w"
+          if [ "$hd0" -gt 0 ]; then hdsave=("${LX_HD[@]}"); fi
+          # B/E bracket the body's records for cf_collect (see there). The body
+          # is readable only when it leaves the pending heredocs as it found
+          # them: one it started (`<<` in `$((1<<2))`) would swallow the text
+          # after it, and a newline in a `$(…)` in it would consume one that was
+          # pending before.
+          LX_OUT[${#LX_OUT[@]}]="B"
+          if [ "$LX_BRFAIL" = 0 ] && lx_brace brace && [ "${#LX_HD[@]}" -eq "$hd0" ]; then
+            LX_DEPTH=$dep0
+            LX_OUT[${#LX_OUT[@]}]="E${LX_S:start:LX_I-start}"
+            w="$wsave${LX_S:start:LX_I-start}"
+          else
+            LX_FAIL=0
+            # Stays set: later bodies take the old rule at once, so a command
+            # of many unreadable bodies is not re-scanned from each `${`.
+            LX_BRFAIL=1
+            LX_DEPTH=$dep0
+            while [ "${#LX_OUT[@]}" -gt "$out0" ]; do unset "LX_OUT[${#LX_OUT[@]}-1]"; done
+            LX_HD=()
+            if [ "$hd0" -gt 0 ]; then LX_HD=("${hdsave[@]}"); fi
+            if ! lx_find '}' "$start"; then
               LX_FAIL=1
               return 0
-              ;;
-          esac
+            fi
+            inner="${LX_S:start:LX_POS-start+1}"
+            LX_OUT[${#LX_OUT[@]}]="X$inner"
+            w="$wsave$inner"
+            LX_I=$((start + ${#inner}))
+          fi
+          wf=1
+          winw=1
         else
           w="$w\$"
           wf=1
@@ -400,14 +573,7 @@ lx_body() {
         ;;
       '#')
         if [ "$winw" = 0 ]; then
-          rest="${LX_S:LX_I}"
-          case "$rest" in
-            *$'\n'*)
-              inner="${rest%%$'\n'*}"
-              LX_I=$((LX_I + ${#inner}))
-              ;;
-            *) LX_I=$len ;;
-          esac
+          if lx_find $'\n' "$LX_I"; then LX_I=$LX_POS; else LX_I=$len; fi
         else
           w="$w#"
           LX_I=$((LX_I + 1))
@@ -442,11 +608,11 @@ lx_body() {
         return 0
         ;;
       '<')
-        if [ "${LX_S:LX_I:3}" = "<<<" ]; then
+        if [ "${chunk:0:3}" = "<<<" ]; then
           w="$w<<<"
           winw=1
           LX_I=$((LX_I + 3))
-        elif [ "${LX_S:LX_I:2}" = "<<" ]; then
+        elif [ "${chunk:0:2}" = "<<" ]; then
           lx_word_end
           lx_heredoc_start
         else
@@ -468,9 +634,14 @@ lx_body() {
 
 lx_run() {
   LX_S="$1"
+  # A raw $US byte in the input must not act as a word separator (main's lexer
+  # used \001 there, so a raw \002 was an ordinary character): make it ordinary.
+  case "$LX_S" in *"$US"*) LX_S="${LX_S//"$US"/$'\001'}" ;; esac
+  LX_LEN=${#LX_S}
   LX_I=0
   LX_FAIL=0
   LX_DEPTH=0
+  LX_BRFAIL=0
   LX_OUT=()
   LX_HD=()
   lx_body top
@@ -482,27 +653,33 @@ SW_N=0
 SW_T=()
 SW_F=()
 cf_split() {
-  local s="$1" word
+  local s="$1" word IFS="$US" words=()
   SW_N=0
   SW_T=()
   SW_F=()
   [ -n "$s" ] || return 0
-  while :; do
-    case "$s" in
-      *"$US"*)
-        word="${s%%"$US"*}"
-        s="${s#*"$US"}"
-        ;;
-      *)
-        word="$s"
-        s=""
-        ;;
-    esac
+  # Every word has its flag character, so none is empty; splitting on $US in one
+  # step is linear (peeling words off the front was quadratic on a long segment).
+  set -f
+  # shellcheck disable=SC2206
+  words=($s)
+  set +f
+  for word in "${words[@]}"; do
     SW_F[SW_N]="${word:0:1}"
     SW_T[SW_N]="${word:1}"
     SW_N=$((SW_N + 1))
-    [ -n "$s" ] || break
   done
+}
+
+# cf_base <word> — basename of a command word in CF_B. `##*/` is quadratic on
+# a huge word (a long `$(…)` body); the basename of a huge word is its last 40
+# characters up to a `/`, so a long path to a shell or interpreter is still
+# recognised (a basename over 40 is no command name).
+CF_B=""
+cf_base() {
+  CF_B="$1"
+  if [ "${#CF_B}" -gt 1024 ]; then CF_B="${CF_B: -40}"; fi
+  CF_B="${CF_B##*/}"
 }
 
 # If the split segment runs `bash|sh|zsh … -c <payload>` or `eval …`, set
@@ -511,7 +688,9 @@ CF_PAYLOAD=""
 cf_shell_payload() {
   local k j t rest
   for ((k = 0; k < SW_N; k++)); do
-    t="${SW_T[k]##*/}"
+    t="${SW_T[k]}"
+    cf_base "$t"
+    t="$CF_B"
     case "$t" in
       bash | sh | zsh | dash | ksh)
         for ((j = k + 1; j < SW_N; j++)); do
@@ -552,7 +731,9 @@ cf_reads_stdin_shell() {
     esac
   done
   for ((k = 0; k < SW_N; k++)); do
-    t="${SW_T[k]##*/}"
+    t="${SW_T[k]}"
+    cf_base "$t"
+    t="$CF_B"
     case "$t" in
       bash | sh | zsh | dash | ksh)
         for ((j = k + 1; j < SW_N; j++)); do
@@ -574,12 +755,81 @@ cf_reads_stdin_shell() {
   return 1
 }
 
+# Does the split segment run python/node/ruby/perl with inline code (`-c`,
+# `-e`, `-p`, `-E`, `--eval`, `--print`) or with a script read from stdin (`-`,
+# a heredoc or pipe, no script-path argument)? That code can shell out to
+# `git commit` in a way the lexer cannot see. The code is not shell and is never
+# re-lexed: the caller keeps its text as "hidden" (see cf_collect). Sets
+# CF_ISTDIN=1 when the code comes from stdin. Over-triggering is fine.
+CF_ISTDIN=0
+cf_interpreter_code() {
+  local k j t o kind
+  CF_ISTDIN=0
+  for ((k = 0; k < SW_N; k++)); do
+    cf_base "${SW_T[k]}"
+    t="$CF_B"
+    case "$t" in
+      python | python[0-9]* | pypy*) kind=py ;;
+      node | nodejs) kind=node ;;
+      ruby) kind=rb ;;
+      perl) kind=pl ;;
+      *) continue ;;
+    esac
+    for ((j = k + 1; j < SW_N; j++)); do
+      o="${SW_T[j]}"
+      case "$kind:$o" in
+        py:-c | py:-[!-]*c*) return 0 ;;
+        node:-e | node:-p | node:--eval | node:--print | node:--eval=* | node:--print=* | node:-[!-]*[ep]*) return 0 ;;
+        rb:-e | rb:-[!-]*e*) return 0 ;;
+        pl:-e | pl:-E | pl:-[!-]*[eE]*) return 0 ;;
+        # An option with a separate argument must not hide the code flag after it.
+        py:-W | py:-X | node:-r | node:--require | node:--import | node:--loader | node:--experimental-loader | node:--conditions | rb:-r | rb:-I | rb:-C | rb:-E | rb:-F | pl:-I)
+          j=$((j + 1))
+          continue
+          ;;
+      esac
+      case "$o" in
+        -)
+          CF_ISTDIN=1
+          return 0
+          ;;
+        -m) continue 2 ;;
+        -* | +*) ;;
+        '<' | '>' | '<<<' | '>>' | [0-9]'<' | [0-9]'>') j=$((j + 1)) ;;
+        [0-9]*[\<\>]* | \<* | \>*) ;;
+        *) continue 2 ;;
+      esac
+    done
+    CF_ISTDIN=1
+    return 0
+  done
+  return 1
+}
+
+# CF_WTXT = the words of the split segment (SW_*) joined by spaces.
+CF_WTXT=""
+cf_words() {
+  local k
+  CF_WTXT=""
+  for ((k = 0; k < SW_N; k++)); do CF_WTXT="$CF_WTXT ${SW_T[k]}"; done
+}
+
 # Lex <string> and append its records to CF_REC, re-lexing shell payloads.
-# Sets CF_FAIL=1 when unsure.
+# Sets CF_FAIL=1 when the lexer is unsure (the text match then decides).
+#
+# Code the lexer cannot see into (#508) does NOT set CF_FAIL: the lexed commit
+# segments stay authoritative and the hidden code's text is kept in the stream as
+# an `X<text>` record, right after the segment that runs it, so
+# `resolve_commit_targets` matches it (`legacy_matches`) against the base in
+# effect there. The text is the interpreter segment's words (inline `-c`/`-e`
+# code); for an interpreter that reads stdin also the previous segment's words (a
+# pipe source) and the heredoc bodies that follow (`H` lexer records, appended to
+# the pending `X` records; over-triggering is fine).
 CF_FAIL=0
+CF_XPEND=()
 CF_REC=()
 cf_collect() {
-  local str="$1" depth="$2" recs=() n i rec payload
+  local str="$1" depth="$2" recs=() n i j rec payload prev="" x bd=0 bfail=0
   if [ "$depth" -gt 3 ]; then
     CF_FAIL=1
     return 0
@@ -593,6 +843,29 @@ cf_collect() {
   for ((i = 0; i < n; i++)); do recs[i]="${LX_OUT[i]}"; done
   for ((i = 0; i < n; i++)); do
     rec="${recs[i]}"
+    if [ "${rec:0:1}" = H ]; then
+      for j in ${CF_XPEND[@]+"${CF_XPEND[@]}"}; do CF_REC[j]="${CF_REC[j]} ${rec#H}"; done
+      CF_XPEND=()
+      continue
+    fi
+    # B / E bracket the records of an unquoted `${…}` body (lx_body). Whatever
+    # makes the whole command unsure inside it (a shell reading its script from
+    # stdin, a payload the lexer cannot read) only keeps the body's text as an
+    # `X` record at its E: the commands lexed outside it stay authoritative.
+    case "$rec" in
+      B)
+        bd=$((bd + 1))
+        continue
+        ;;
+      E*)
+        bd=$((bd - 1))
+        if [ "$bfail" = 1 ]; then
+          bfail=0
+          CF_REC[${#CF_REC[@]}]="X${rec#E}"
+        fi
+        continue
+        ;;
+    esac
     CF_REC[${#CF_REC[@]}]="$rec"
     case "$rec" in
       S*)
@@ -602,12 +875,30 @@ cf_collect() {
           CF_REC[${#CF_REC[@]}]="("
           cf_collect "$payload" $((depth + 1))
           CF_REC[${#CF_REC[@]}]=")"
-          [ "$CF_FAIL" = 1 ] && return 0
+          if [ "$CF_FAIL" = 1 ]; then
+            [ "$bd" -gt 0 ] || return 0
+            CF_FAIL=0
+            bfail=1
+          fi
         elif cf_reads_stdin_shell; then
-          CF_FAIL=1
-          return 0
+          [ "$bd" -gt 0 ] || { CF_FAIL=1; return 0; }
+          bfail=1
+        elif cf_interpreter_code; then
+          cf_words
+          x="X$CF_WTXT"
+          if [ "$CF_ISTDIN" = 1 ]; then
+            CF_XPEND[${#CF_XPEND[@]}]=${#CF_REC[@]}
+            if [ -n "$prev" ]; then
+              cf_split "${prev#S}"
+              cf_words
+              x="$x$CF_WTXT"
+            fi
+          fi
+          CF_REC[${#CF_REC[@]}]="$x"
         fi
+        prev="$rec"
         ;;
+      *) prev="" ;;
     esac
   done
 }
@@ -729,8 +1020,10 @@ tgt_fail() {
 # Walk the lexed records: track `cd` (scoped by subshell markers) and resolve
 # each commit segment's target.
 resolve_commit_targets() {
-  local base braw rec i n j v f ok cur raw
-  local bstack=() rstack=() sp=0
+  local base braw rec i n j v f ok cur raw pok fd=0 pr="" prev=""
+  local fbase=() fbraw=() fpsp=() fsub=() fnest=() fname=() fsp=0 lname="" fdn=""
+  local fcd=() fnn=() fnk=0
+  local bstack=() rstack=() psstack=() sp=0 pstack=() prstack=() psp=0 s fs0 cmd ccmd chg
   base="$(cd "$PWD" 2>/dev/null && pwd)" || base="$PWD"
   braw=""
   TGT_DIR=""
@@ -740,31 +1033,164 @@ resolve_commit_targets() {
   n=${#CF_REC[@]}
   for ((i = 0; i < n; i++)); do
     rec="${CF_REC[i]}"
+    pr="$prev"
+    prev="$rec"
     case "$rec" in
       "(")
+        fd=0
         bstack[sp]="$base"
         rstack[sp]="$braw"
+        psstack[sp]="$psp"
         sp=$((sp + 1))
         continue
         ;;
       ")")
+        # `name()` just closed: a `{` right after it opens a function body.
+        fd=0
+        if [ "$pr" = "(" ]; then
+          case "$lname" in "" | *[=\$\"\'\`/\\]*) ;; *) fd=1 ;; esac
+        fi
+        fdn="$lname"
         if [ "$sp" -gt 0 ]; then
           sp=$((sp - 1))
           base="${bstack[sp]}"
           braw="${rstack[sp]}"
+          psp="${psstack[sp]}"
+        fi
+        while [ "$fsp" -gt 0 ] && [ "${fsub[fsp-1]}" -gt "$sp" ]; do fsp=$((fsp - 1)); done
+        continue
+        ;;
+      X*)
+        fd=0
+        # Hidden code (interpreter, or an unreadable `${…}` body): its target is its own `-C`, else the base here.
+        LG_TXT="${rec#X}"
+        if legacy_matches; then
+          legacy_target "$base" 0 "$braw"
+          if [ "$LT_UNRES" = 1 ]; then tgt_fail "$LT_RAW"; else tgt_note "$LT_DIR"; fi
         fi
         continue
         ;;
     esac
     cf_split "${rec#S}"
-    if [ "$SW_N" -gt 0 ] && [ "${SW_T[0]}" = "cd" ]; then
-      j=1
-      while [ "$j" -lt "$SW_N" ]; do
-        case "${SW_T[j]}" in -?*) j=$((j + 1)) ;; *) break ;; esac
+    lname=""
+    [ "$SW_N" -ge 1 ] && lname="${SW_T[SW_N-1]}"
+    if [ "$fsp" -gt 0 ] && [ "${SW_T[0]:-}" = "}" ]; then
+      fnest[fsp-1]=$((fnest[fsp-1] - 1))
+      if [ "${fnest[fsp-1]}" -le 0 ]; then
+        fsp=$((fsp - 1))
+        # A later call `name` leaves the base unresolved when the body changed directory.
+        if [ "${fcd[fsp]:-0}" = 1 ]; then
+          fnn[fnk]="${fname[fsp]}"
+          fnk=$((fnk + 1))
+        fi
+        fcd[fsp]=0
+        base="${fbase[fsp]}"
+        braw="${fbraw[fsp]}"
+        psp="${fpsp[fsp]}"
+        sp="${fsub[fsp]}"
+      fi
+      fd=0
+      continue
+    fi
+    # Skip leading reserved/prefix words so `if cd p; then …`, `while cd p`
+    # and `{ cd p; … }` update the base like a bare `cd p`.
+    s=0
+    fs0=0
+    while [ "$s" -lt "$SW_N" ]; do
+      case "${SW_T[s]}" in
+        function)
+          # `function name {` is the other spelling of `name() {`.
+          [ $((s + 2)) -lt "$SW_N" ] && [ "${SW_T[s+2]}" = '{' ] || break
+          fd=1
+          fdn="${SW_T[s+1]}"
+          s=$((s + 2))
+          fs0=$s
+          ;;
+        '{')
+          # `name() {` opens a function body: the base changes in it are undone
+          # at its closing `}`. Any other `{` only counts nesting within it.
+          if [ "$fd" = 1 ] && [ "$s" = "$fs0" ]; then
+            fbase[fsp]="$base"
+            fbraw[fsp]="$braw"
+            fpsp[fsp]="$psp"
+            fsub[fsp]="$sp"
+            fnest[fsp]=1
+            fcd[fsp]=0
+            fname[fsp]="$fdn"
+            fsp=$((fsp + 1))
+          elif [ "$fsp" -gt 0 ]; then
+            fnest[fsp-1]=$((fnest[fsp-1] + 1))
+          fi
+          s=$((s + 1))
+          ;;
+        if | then | elif | else | while | until | do | '!' | time) s=$((s + 1)) ;;
+        *) break ;;
+      esac
+    done
+    fd=0
+    cmd=""
+    [ "$s" -lt "$SW_N" ] && cmd="${SW_T[s]}"
+    # Calling a function whose body changed directory leaves the base unresolved;
+    # a cd/pushd/popd (or such a call) in a body's own shell marks that body.
+    chg=0
+    case "$cmd" in cd | pushd | popd) chg=1 ;; esac
+    ccmd=""
+    for ((j = s; j < SW_N; j++)); do
+      case "${SW_T[j]}" in [A-Za-z_]*=*) continue ;; esac
+      ccmd="${SW_T[j]}"
+      break
+    done
+    for ((j = 0; j < fnk; j++)); do
+      if [ -n "$ccmd" ] && [ "${fnn[j]}" = "$ccmd" ] && ! { [ "${CF_REC[i+1]:-}" = "(" ] && [ "${CF_REC[i+2]:-}" = ")" ]; }; then
+        chg=1
+        base=""
+        braw="call to $ccmd (its body changes directory)"
+      fi
+    done
+    if [ "$chg" = 1 ] && [ "$fsp" -gt 0 ] && [ "$sp" = "${fsub[fsp-1]}" ]; then fcd[fsp-1]=1; fi
+    if [ "$cmd" = popd ]; then
+      pok=1
+      for ((j = s + 1; j < SW_N; j++)); do
+        case "${SW_T[j]}" in
+          '>' | '>>' | '<' | [0-9]'>' | [0-9]'>>') j=$((j + 1)) ;;
+          [0-9]*[\<\>]* | \<* | \>*) ;;
+          *)
+            pok=0
+            break
+            ;;
+        esac
       done
+      if [ "$psp" -gt 0 ] && [ "$pok" = 1 ]; then
+        psp=$((psp - 1))
+        base="${pstack[psp]}"
+        braw="${prstack[psp]}"
+      else
+        base=""
+        braw="popd (no matching pushd)"
+      fi
+      continue
+    fi
+    if [ "$cmd" = cd ] || [ "$cmd" = pushd ]; then
+      j=$((s + 1))
+      if [ "$cmd" = pushd ]; then
+        case "${SW_T[j]:-}" in
+          "" | [+-]*)
+            base=""
+            braw="pushd (no usable argument)"
+            continue
+            ;;
+        esac
+        pstack[psp]="$base"
+        prstack[psp]="$braw"
+        psp=$((psp + 1))
+      else
+        while [ "$j" -lt "$SW_N" ]; do
+          case "${SW_T[j]}" in -?*) j=$((j + 1)) ;; *) break ;; esac
+        done
+      fi
       if [ "$j" -ge "$SW_N" ]; then
         base=""
-        braw="cd (no argument)"
+        braw="$cmd (no argument)"
       elif [ "${SW_T[j]}" = "-" ]; then
         base=""
         braw="cd -"
@@ -808,41 +1234,80 @@ resolve_commit_targets() {
   done
 }
 
-# Fallback target resolution for the "lexer unsure" path: the historical
-# regex extraction, but fail-closed instead of falling back to $PWD.
+# Regex target extraction from LG_TXT: the "lexer unsure" path (whole command,
+# leading `cd` honoured) and hidden interpreter code (`X` records). <base> is the
+# directory a relative target resolves against, <cd> 1 to honour a leading `cd`,
+# <braw> says why <base> is empty. Fail-closed: an unresolvable target (or no
+# base) sets LT_UNRES instead of falling back to $PWD.
+LT_DIR=""
+LT_UNRES=0
+LT_RAW=""
 legacy_target() {
   local v="" f=0
-  TGT_DIR="$(cd "$PWD" 2>/dev/null && pwd)" || TGT_DIR="$PWD"
-  TGT_UNRES=0
-  TGT_RAW=""
-  TGT_N=1
-  if printf '%s' "$command_str" | grep -qE 'git[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-C[[:space:]]'; then
-    v="$(printf '%s' "$command_str" | sed -nE "s/.*git[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-C[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]]+)).*/\3\4\5/p")"
-  elif printf '%s' "$command_str" | grep -qE -- '--work-tree(=|[[:space:]])'; then
-    v="$(printf '%s' "$command_str" | sed -nE "s/.*--work-tree(=|[[:space:]]+)(\"([^\"]+)\"|'([^']+)'|([^[:space:]]+)).*/\3\4\5/p")"
-  elif printf '%s' "$command_str" | grep -qE -- '--git-dir(=|[[:space:]])'; then
-    v="$(printf '%s' "$command_str" | sed -nE "s/.*--git-dir(=|[[:space:]]+)(\"([^\"]+)\"|'([^']+)'|([^[:space:]]+)).*/\3\4\5/p")"
-  elif printf '%s' "$command_str" | grep -qE '^[[:space:]]*cd[[:space:]]'; then
-    v="$(printf '%s' "$command_str" | sed -nE "s/^[[:space:]]*cd[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]&;|]+)).*/\2\3\4/p")"
+  LT_DIR="$1"
+  LT_UNRES=0
+  LT_RAW=""
+  if printf '%s' "$LG_TXT" | grep -qE 'git[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-C[[:space:]]'; then
+    v="$(printf '%s' "$LG_TXT" | sed -nE "s/.*git[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-C[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]]+)).*/\3\4\5/p")"
+  elif printf '%s' "$LG_TXT" | grep -qE -- '--work-tree(=|[[:space:]])'; then
+    v="$(printf '%s' "$LG_TXT" | sed -nE "s/.*--work-tree(=|[[:space:]]+)(\"([^\"]+)\"|'([^']+)'|([^[:space:]]+)).*/\3\4\5/p")"
+  elif printf '%s' "$LG_TXT" | grep -qE -- '--git-dir(=|[[:space:]])'; then
+    v="$(printf '%s' "$LG_TXT" | sed -nE "s/.*--git-dir(=|[[:space:]]+)(\"([^\"]+)\"|'([^']+)'|([^[:space:]]+)).*/\3\4\5/p")"
+  elif [ "$2" = 1 ] && printf '%s' "$LG_TXT" | grep -qE '^[[:space:]]*cd[[:space:]]'; then
+    v="$(printf '%s' "$LG_TXT" | sed -nE "s/^[[:space:]]*cd[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]&;|]+)).*/\2\3\4/p")"
   fi
-  [ -n "$v" ] || return 0
+  if [ -z "$v" ]; then
+    if [ -z "$LT_DIR" ]; then
+      LT_UNRES=1
+      LT_RAW="$3"
+    fi
+    return 0
+  fi
   case "$v" in *'$'* | *'`'* | '~'*) f=1 ;; esac
-  if rp_resolve "$TGT_DIR" "$v" "$f"; then
-    TGT_DIR="$RP_OUT"
+  if rp_resolve "$LT_DIR" "$v" "$f"; then
+    LT_DIR="$RP_OUT"
   else
-    TGT_UNRES=1
-    TGT_RAW="$v"
+    LT_UNRES=1
+    LT_RAW="$v"
   fi
 }
 
+# Byte-mode matching: multibyte substring indexing made the lexer slow on large
+# commands. Restored below, before the gate runs project tooling.
+if [ "${LC_ALL+set}" = set ]; then LC_ALL_SAVED="$LC_ALL"; else unset LC_ALL_SAVED; fi
+LC_ALL=C
+
+# Cheap pre-filter: no `commit` once quotes, backslashes and newlines are
+# removed (a backslash-newline joins the word) means no spelling of a commit
+# (`git co''mmit`, `git co\mmit`, `com\<nl>mit` still contain it). Exits only
+# on a clean `tr` and no match; a `tr` error (or any doubt) falls through to
+# the lexer. `LC_ALL=C` is set per call because the shell-level assignment
+# above is not exported. (`tr`: bash's `${var//pattern/}` is quadratic on large
+# strings; capturing + `case` avoids `grep -q` closing the pipe early, which
+# under `pipefail` made a real match look like a failure.)
+if pf_stripped="$(printf '%s' "$command_str" | LC_ALL=C tr -d '\047"\\\n')"; then
+  case "$pf_stripped" in
+    *commit*) ;;
+    *) exit 0 ;;
+  esac
+fi
+unset pf_stripped
+
 cf_collect "$command_str" 0
 if [ "$CF_FAIL" = 1 ]; then
+  LG_TXT="$command_str"
   legacy_matches || exit 0
-  legacy_target
+  legacy_target "$(cd "$PWD" 2>/dev/null && pwd || printf '%s' "$PWD")" 1 ""
+  TGT_DIR="$LT_DIR"
+  TGT_UNRES="$LT_UNRES"
+  TGT_RAW="$LT_RAW"
+  TGT_N=1
 else
   resolve_commit_targets
   [ "$TGT_N" -gt 0 ] || exit 0
 fi
+
+if [ "${LC_ALL_SAVED+set}" = set ]; then LC_ALL="$LC_ALL_SAVED"; else unset LC_ALL; fi
 
 if [ "$TGT_UNRES" = 1 ]; then
   target_dir="$PWD"
