@@ -342,6 +342,146 @@ lc_case() {
 lc_case "caller LC_ALL=de_DE.UTF-8 reaches the gate" "de_DE.UTF-8" LC_ALL=de_DE.UTF-8
 lc_case "caller LC_ALL unset stays unset in the gate" "UNSET" -u LC_ALL
 
+# --- #508 fix cycle 1: additive interpreter / parameter-expansion handling ---
+
+# Fixture building blocks.
+K='git -c k=v commit -m x'                       # a real direct commit
+NOOP_PY="python3 -c 'print(1)'"                  # interpreter code, no commit
+NOOP_NODE="node -e 'console.log(1)'"
+CODE_PY="python3 -c \"import os; os.system('git commit -m x')\""   # plain commit in code
+CODE_LINE="import os; os.system('git commit -m x')"
+
+echo "#508 cycle 1 — direct commit beside an interpreter construct, gated cwd"
+run_case gated cwd "$CWD" "python3 -c NOOP; K" \
+  "$NOOP_PY; $K"
+run_case gated cwd "$CWD" "python heredoc without a commit, then K" \
+  $'python3 - <<\'PY\'\nprint(1)\nPY\n'"$K"
+run_case gated cwd "$CWD" "node -e NOOP && git --no-pager commit" \
+  "$NOOP_NODE && git --no-pager commit -m x"
+run_case gated cwd "$CWD" "python3 -c NOOP; git<2 spaces>commit" \
+  "$NOOP_PY; git  commit -m x"
+run_case gated cwd "$CWD" 'X=${A:-$(date)}; K' \
+  'X=${A:-$(date)}; '"$K"
+run_case gated cwd "$CWD" "K; python3 -c NOOP (K before)" \
+  "$K; $NOOP_PY"
+run_case gated cwd "$CWD" "K; python heredoc without a commit (K before)" \
+  "$K"$'; python3 - <<\'PY\'\nprint(1)\nPY'
+run_case gated cwd "$CWD" "K && node -e NOOP (K before)" \
+  "$K && $NOOP_NODE"
+run_case gated cwd "$CWD" 'K; X=${A:-$(date)} (K before)' \
+  "$K"'; X=${A:-$(date)}'
+
+echo "#508 cycle 1 — the commit's own tree survives a nearby construct"
+run_case gated p "$CWD" "python3 -c NOOP; cd <p> && git commit" \
+  "$NOOP_PY; cd $P && git commit -m x"
+run_case gated p "$CWD" "(cd <p> && git commit); python3 -c NOOP" \
+  "(cd $P && git commit -m x); $NOOP_PY"
+run_case gated q "$CWD" "cd <p> && python3 -c NOOP && cd <q> && git commit" \
+  "cd $P && $NOOP_PY && cd $Q && git commit -m x"
+run_case gated cwd "$CWD" "git -C <p> log; python3 -c NOOP; git commit" \
+  "git -C $P log; $NOOP_PY; git commit -m x"
+run_case unres - "$CWD" 'python3 -c NOOP; cd "$W" && git commit' \
+  "$NOOP_PY"'; cd "$W" && git commit -m x'
+run_case unres - "$CWD" "commits to <p> and <q> plus python3 -c NOOP" \
+  "git -C $P commit -m a; $NOOP_PY; git -C $Q commit -m b"
+run_case gated p "$CWD" 'X=${A:-$(date)}; cd <p> && git commit' \
+  'X=${A:-$(date)}; '"cd $P && git commit -m x"
+
+echo "#508 cycle 1 — interpreter code runs in the directory in effect where it runs"
+run_case gated p "$CWD" "cd <p> && python3 -c CODE" \
+  "cd $P && $CODE_PY"
+run_case gated p "$CWD" "cd <p> && python3 heredoc CODE" \
+  "cd $P"$' && python3 - <<\'PY\'\n'"$CODE_LINE"$'\nPY'
+run_case gated p "$CWD" "cd <p> && echo CODE | python3 (pipe source)" \
+  "cd $P && echo \"$CODE_LINE\" | python3"
+run_case gated p "$CWD" "pushd <p> && python3 -c CODE" \
+  "pushd $P && $CODE_PY"
+run_case unres - "$CWD" 'cd "$W" && python3 -c CODE' \
+  'cd "$W" && '"$CODE_PY"
+run_case gated cwd "$CWD" "(cd <p>); python3 -c CODE (subshell cd does not leak)" \
+  "(cd $P); $CODE_PY"
+run_case gated p "$CWD" "cd <p> && python3 -c CODE && git commit" \
+  "cd $P && $CODE_PY && git commit -m x"
+run_case unres - "$CWD" "python3 -c CODE; cd <p> && git commit (two trees)" \
+  "$CODE_PY; cd $P && git commit -m x"
+
+echo "#508 cycle 1 — interpreter option arguments are skipped"
+run_case gated p "$CWD" "ruby -r json -e" \
+  "ruby -r json -e \"system('git -C $P commit -m x')\""
+run_case gated p "$CWD" "node -r ./x -e" \
+  "node -r ./x -e \"require('child_process').execSync('git -C $P commit -m x')\""
+run_case gated p "$CWD" "python3 -W ignore -c" \
+  "python3 -W ignore -c \"import os; os.system('git -C $P commit -m x')\""
+
+echo "#508 cycle 1 — nested unquoted \${...} body"
+run_case gated cwd "$CWD" 'X=${A:-$(git -c user.name=x commit -m x)}' \
+  'X=${A:-$(git -c user.name=x commit -m x)}'
+run_case gated cwd "$CWD" 'X=${A:-$(git --no-pager commit -m x)}' \
+  'X=${A:-$(git --no-pager commit -m x)}'
+run_case gated p "$CWD" 'cd <p> && X=${A:-$(git commit -m x)}' \
+  "cd $P"' && X=${A:-$(git commit -m x)}'
+run_case gated p "$CWD" 'X=${A:-${B:-$(git -C <p> commit -m x)}}' \
+  'X=${A:-${B:-$(git -C '"$P"' commit -m x)}}'
+run_case gated p "$CWD" 'X=${A:-`git -C <p> commit -m x`} (backtick body)' \
+  'X=${A:-`git -C '"$P"' commit -m x`}'
+run_case gated p "$CWD" 'X=${A:-"$(git -C <p> commit -m x)"} (quoted $(...) body)' \
+  'X=${A:-"$(git -C '"$P"' commit -m x)"}'
+
+echo "#508 cycle 1 — \${...} body word rules, each followed by K, gated cwd"
+for body in '- # $(pwd)' '-$(pwd))' '-($(pwd)' '-<<$(pwd)' "-'}'\$(pwd)" '-"}"$(pwd)' '-a;b&c|d$(pwd)' '#$(pwd)'; do
+  run_case gated cwd "$CWD" "body [$body]; K" \
+    'X=${A'"$body"'}; '"$K"
+done
+run_case gated cwd "$CWD" 'unreadable body (unterminated quote) then K' \
+  'X=${A:-"unterminated}; '"$K"
+run_case gated cwd "$CWD" 'unreadable body (unterminated $() then K' \
+  'X=${A:-$(date}; '"$K"
+
+echo "#508 cycle 1 — popd"
+run_case gated cwd "$CWD" "pushd <p> >/dev/null; ls; popd >/dev/null; git commit" \
+  "pushd $P >/dev/null; ls; popd >/dev/null; git commit -m x"
+run_case unres - "$CWD" "(pushd <p>; pushd <q>); popd; git commit (subshell stack does not leak)" \
+  "(pushd $P; pushd $Q); popd; git commit -m x"
+
+echo "#508 cycle 1 — bulk lexing of plain characters"
+WORDS="$(yes 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' | head -n 220 | tr '\n' ' ')"
+echo "  (plain words: ${#WORDS} bytes)"
+run_case gated p "$CWD" "commit after a long run of plain words" \
+  "echo $WORDS; git -C $P commit -m x"
+run_case gated p "$CWD" "tabs as separators" \
+  "git"$'\t'"-C"$'\t'"$P"$'\t'"commit"$'\t'"-m"$'\t'"x"
+run_case gated p "$CWD" "empty-string argument before -C <p>" \
+  "git -c '' -C $P commit -m x"
+run_case none - "$CWD" "comment line with commit text" \
+  $'# git commit -m x\nls'
+run_case none - "$CWD" "trailing comment with commit text" \
+  'ls # git commit -m x'
+run_case none - "$CWD" "heredoc data with commit text" \
+  $'cat <<EOF\ngit commit -m x\nEOF'
+run_case gated cwd "$CWD" "commit after a heredoc whose data has commit text" \
+  $'cat <<EOF\ngit commit -m y\nEOF\n'"$K"
+
+echo "#508 cycle 1 — time bounds (loose, like the existing one)"
+BIGMSG="$(head -c 18000 /dev/zero | tr '\0' 'a')"
+t0=$SECONDS
+run_case gated p "$CWD" "18 KB double-quoted message" \
+  "git -C $P commit -m \"$BIGMSG\""
+elapsed=$((SECONDS - t0))
+if [ "$elapsed" -le 20 ]; then
+  pass "18 KB double-quoted message finished in ${elapsed}s (bound 20s)"
+else
+  fail "18 KB double-quoted message took ${elapsed}s (bound 20s)"
+fi
+t0=$SECONDS
+run_case gated cwd "$CWD" "18 KB nested expansion body" \
+  'X=${A:--'"$BIGMSG"'}; '"$K"
+elapsed=$((SECONDS - t0))
+if [ "$elapsed" -le 20 ]; then
+  pass "18 KB nested expansion finished in ${elapsed}s (bound 20s)"
+else
+  fail "18 KB nested expansion took ${elapsed}s (bound 20s)"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then
   echo "All #504/#508 matcher checks passed."
