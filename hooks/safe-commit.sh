@@ -166,8 +166,10 @@ fi
 #          full top-level command text (`CF_TOP`; nested `bash -c` payloads use the
 #          outermost text too). A `Y` record that matches (`legacy_matches`) refuses
 #          (target-unresolved) when that text has a `cd`/`pushd`/`popd` word or more
-#          than one `-C`/`--git-dir`/`--work-tree`; else its own option or the base in
-#          effect applies. Code given as an argument (`python3 -c`, `node -e`) keeps
+#          than one `-C`/`--git-dir`/`--work-tree`; else its own option applies only
+#          when it sits in the same `git … commit` run (`LG_RE_OPT`), and an option
+#          value that cannot be read is `target-unresolved`, never the base (#902);
+#          with no option the base in effect applies. Code given as an argument (`python3 -c`, `node -e`) keeps
 #          the `X` record of its own words.
 #        - `legacy_target` refuses (target-unresolved) text with more than one
 #          `git … commit` piece and any `-C`/`--git-dir`/`--work-tree` (and, for the
@@ -1147,7 +1149,7 @@ resolve_commit_targets() {
           if [ "$LG_NCD" -gt 0 ] || [ "$LG_NOPT" -gt 1 ]; then
             tgt_fail "a shell reading its script from stdin changes directory"
           else
-            legacy_target "$base" 0 "$braw"
+            legacy_target "$base" 1 "$braw"
             if [ "$LT_UNRES" = 1 ]; then tgt_fail "$LT_RAW"; else tgt_note "$LT_DIR"; fi
             hidden_dep
           fi

@@ -103,11 +103,14 @@ gc_case none keep "c32 pipe into \"\$SHELL\" (known gap, baseline also none)" \
 gc_case none keep "c33 sed between echo and sh (known gap, baseline also none)" \
   'echo '"'"'git co'"'"' | sed '"'"'s/$/mmit -m x/'"'"' | sh'
 
-gc_case gated:p keep "c34 echo -e hex escape builds commit, piped to sh" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "c34 echo -e hex escape builds commit, piped to sh" \
   "echo -e 'git -C @P@ c\\x6fmmit -m a' | sh; echo commit"
-gc_case gated:p keep "c35 printf octal escape builds commit, piped to sh" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "c35 printf octal escape builds commit, piped to sh" \
   "printf 'git -C @P@ c\\157mmit -m a' | sh; echo commit"
-gc_case gated:p keep "c36 printf %c builds commit, piped to sh" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "c36 printf %c builds commit, piped to sh" \
   "printf 'git -C @P@ c%cmmit -m a' o | sh; echo commit"
 
 gc_finish "#899 matcher-gap (part c)"
