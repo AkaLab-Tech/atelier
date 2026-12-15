@@ -18,6 +18,7 @@
 #                             argument; a runner whose argument names push and
 #                             whose other argument has an expansion
 #   depth fail-closed         nesting past depth 4 around push-only text
+#   echo / here-string        a single echo or <<< payload into a shell, no git word
 #   printf composition        printf format and arguments that only form the push
 #                             once a stdin-reading shell runs them
 #
@@ -126,12 +127,24 @@ hb "printf pieces then a printf with a percent argument" "{ printf 'gi\\'; print
 cls_end
 
 # =============================================================================
+cls "echo and here-string producers, single command, no git or push word"
+# =============================================================================
+# Each command is the only segment. After quote and backslash stripping the text
+# holds no git, push or send-pack word (`gi\\nt pu\\nsh` strips to `gint punsh`),
+# so only the `echo` / `<<<` arms of the fast-path predicate forward it.
+hb "echo into bash" "echo 'gi\\\\nt pu\\\\nsh origin main' | bash"
+hb "here-string into bash" "bash <<< 'gi\\\\nt pu\\\\nsh origin main'"
+cls_end
+
+# =============================================================================
 cls "allowed: the same pieced shapes with a task branch destination"
 # =============================================================================
 ha "printf pieces, task branch" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin task/1-x\\n'; } | bash"
 ha "printf pieces, task branch refspec" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin HEAD:task/1-x\\n'; } | bash"
 ha "printf pieces with a percent argument, task branch" "{ printf 'gi\\'; printf 't pu\\'; printf '%s origin task/1-x\\n' sh; } | bash"
 ha "printf pieces with no stdin shell" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | cat"
+ha "echo into bash, task branch" "echo 'gi\\\\nt pu\\\\nsh origin task/1-x' | bash"
+ha "here-string into bash, task branch" "bash <<< 'gi\\\\nt pu\\\\nsh origin task/1-x'"
 cls_end
 
 # =============================================================================
