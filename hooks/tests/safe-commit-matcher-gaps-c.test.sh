@@ -26,9 +26,9 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/safe-commit-matcher-common.sh"
 
 echo "#899 stdin-fed shell whose source cannot be rebuilt: whole text, fail closed"
-gc_case gated:p keep "c1 (echo 'git -C p commit') | sh" \
+gc_case gated:p keep "c1 (echo 'git -C @P@ commit') | sh" \
   "(echo 'git -C @P@ commit') | sh"
-gc_case gated:p keep "c2 { echo 'git -C p commit'; } | sh" \
+gc_case gated:p keep "c2 { echo 'git -C @P@ commit'; } | sh" \
   "{ echo 'git -C @P@ commit'; } | sh"
 gc_case gated:cwd keep "c3 (echo 'git commit') | bash" \
   "(echo 'git commit') | bash"
@@ -49,14 +49,14 @@ gc_case unres keep "c10 cd p; (echo 'git commit') | sh" \
   "cd @P@; (echo 'git commit') | sh"
 
 echo "#899 fallback counts commit pieces: more than one commit plus a target flag refuses"
-gc_case unres fix "c11 arithmetic shift, commit then git -C p commit" \
+gc_case unres fix "c11 arithmetic shift, commit then git -C @P@ commit" \
   'echo $((1<<2)); git commit -m a; git -C @P@ commit -m b'
-gc_case unres fix "c12 arithmetic shift, git -C p commit then commit" \
+gc_case unres fix "c12 arithmetic shift, git -C @P@ commit then commit" \
   'echo $((1<<2)); git -C @P@ commit -m a; git commit -m b'
 gc_case unres fix "c13 stdin shell text with two commits, one -C" \
   "echo 'git commit -m a; git -C @P@ commit -m b' | sh"
 # Over-count guard: "commit" inside a message is not a second commit.
-gc_case gated:p keep "c14 arithmetic shift, one git -C p commit, message says commit" \
+gc_case gated:p keep "c14 arithmetic shift, one git -C @P@ commit, message says commit" \
   'echo $((1<<2)); git -C @P@ commit -m "fix commit bug"'
 
 echo "#899 stdin-fed shell, non-literal source: whole text as the baseline (review-fix cycle 2)"
@@ -102,5 +102,12 @@ gc_case none keep "c32 pipe into \"\$SHELL\" (known gap, baseline also none)" \
   'C='"'"'git commit -m x'"'"'; echo "$C" | "$SHELL"'
 gc_case none keep "c33 sed between echo and sh (known gap, baseline also none)" \
   'echo '"'"'git co'"'"' | sed '"'"'s/$/mmit -m x/'"'"' | sh'
+
+gc_case gated:p keep "c34 echo -e hex escape builds commit, piped to sh" \
+  "echo -e 'git -C @P@ c\\x6fmmit -m a' | sh; echo commit"
+gc_case gated:p keep "c35 printf octal escape builds commit, piped to sh" \
+  "printf 'git -C @P@ c\\157mmit -m a' | sh; echo commit"
+gc_case gated:p keep "c36 printf %c builds commit, piped to sh" \
+  "printf 'git -C @P@ c%cmmit -m a' o | sh; echo commit"
 
 gc_finish "#899 matcher-gap (part c)"

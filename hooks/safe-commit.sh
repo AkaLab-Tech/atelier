@@ -920,6 +920,9 @@ cf_pipe_literal() {
     cf_split "${r#S}"
     cf_words
     cf_lit "$CF_WTXT" || return 1
+    # echo -e, echo under sh and printf rewrite backslash escapes and `%` formats,
+    # so the written text is not what the shell reads.
+    case "$CF_WTXT" in *'\'* | *'%'*) return 1 ;; esac
     [ "$SW_N" -ge 1 ] || return 1
     cf_base "${SW_T[0]}"
     if [ "$idx" = 0 ]; then
