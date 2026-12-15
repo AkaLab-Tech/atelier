@@ -68,7 +68,7 @@ gc_case none keep "1 none: 'done }' body called, no commit" \
   'f() { while true; do cd @Q@; break; done }; f'
 # A pipe after a body must not be confused with the closer: f() { git commit; } | cat
 # is pinned as the commit in the body gating the definition tree.
-gc_case gated:cwd keep "1 f() { git commit; } | cat (P record does not disturb name() detection)" \
+gc_case gated:cwd keep "1 f() { git commit; } | cat" \
   'f() { git commit; } | cat'
 gc_case gated:cwd keep "1 f() { git commit; } | cat; git -c a=b commit" \
   'f() { git commit; } | cat; git -c a=b commit'

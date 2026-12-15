@@ -642,11 +642,6 @@ lx_body() {
         ;;
       ';' | '|' | '&')
         lx_seg_end
-        # A single `|` (also the one of `|&`) feeds the next segment's stdin: a `P`
-        # record tells cf_collect which segments form one pipeline.
-        if [ "$c" = '|' ] && [ "${chunk:1:1}" != '|' ] && [ "$LX_I" -gt 0 ] && [ "${LX_S:LX_I-1:1}" != '|' ]; then
-          LX_OUT[${#LX_OUT[@]}]="P"
-        fi
         LX_I=$((LX_I + 1))
         ;;
       '(')
@@ -927,7 +922,6 @@ cf_collect() {
         fi
         continue
         ;;
-      P) continue ;;
     esac
     CF_REC[${#CF_REC[@]}]="$rec"
     case "$rec" in
