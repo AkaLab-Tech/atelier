@@ -149,7 +149,36 @@ fi
 #      by name (`name`, as a command) a function whose body ran `cd`, `pushd`
 #      or `popd` in its own shell (not inside a `( … )` of the body) leaves the
 #      base unresolved; a body that changes no directory leaves it alone.
-#   5. Run time: a pre-filter exits early when `commit` is not a substring of
+#   5. #899 — what the lexer cannot read never guesses a tree:
+#        - `legacy_matches` also recognises `git <anything without ; & | newline>
+#          commit` (`git -c k=v commit`, `git --no-pager commit`, `git  commit`).
+#        - The whole-command fallback (`legacy_target` with cd=1) counts the
+#          directory-selecting constructs (words `cd`/`pushd`/`popd`, options `-C`/
+#          `--git-dir`/`--work-tree`, `lg_count`): none targets `$PWD`; exactly one
+#          is read only when it is a `-C`/`--git-dir`/`--work-tree` inside the same
+#          `git … commit` run or a `cd` that starts the text; anything else is
+#          `target-unresolved`.
+#        - Code read from stdin is checked against the whole command, never a
+#          narrowed text. A shell reading its script from stdin (`echo … | sh`,
+#          `| xargs sh`, `bash <<EOF`, `bash <<<`, `sh < file`, `source /dev/stdin`)
+#          and an interpreter whose code arrives on stdin (pipe, heredoc, here-string,
+#          redirect) leave a `Y` record, additive to the lexed segments, holding the
+#          full top-level command text (`CF_TOP`; nested `bash -c` payloads use the
+#          outermost text too). A `Y` record that matches (`legacy_matches`) refuses
+#          (target-unresolved) when that text has a `cd`/`pushd`/`popd` word or more
+#          than one `-C`/`--git-dir`/`--work-tree`; else its own option or the base in
+#          effect applies. Code given as an argument (`python3 -c`, `node -e`) keeps
+#          the `X` record of its own words.
+#        - `legacy_target` refuses (target-unresolved) text with more than one
+#          `git … commit` piece and any `-C`/`--git-dir`/`--work-tree` (and, for the
+#          whole-command fallback, `cd`): which commit it selects cannot be told.
+#        - In a function body the leading words `fi` `done` `esac` `}` of a segment
+#          are consumed, each `}` closing a body (`if …; fi }`, `{ … } }`).
+#        - A body whose commit depends on the base (no absolute `-C`/`--git-dir`/
+#          `--work-tree`) is remembered with the base at its definition; calling it
+#          (`name`) when the base differs, or is unresolved, refuses. It is not
+#          re-resolved at the call: the definition tree is still gated as before.
+#   6. Run time: a pre-filter exits early when `commit` is not a substring of
 #      the command with quotes and backslashes removed; matching runs in byte
 #      mode (`LC_ALL=C`, restored before the gate); the lexer scans for closing
 #      delimiters in bounded chunks (`lx_find`) instead of copying the tail.
@@ -170,7 +199,30 @@ legacy_matches() {
     *"--git-dir"*"commit"|*"--git-dir"*"commit"[!A-Za-z0-9_.-]*) return 0 ;;
     *"--work-tree"*"commit"|*"--work-tree"*"commit"[!A-Za-z0-9_.-]*) return 0 ;;
   esac
-  return 1
+  # #899: a `git` word, then (within one piece: no `;` `&` `|` newline) a `commit`
+  # word — `git -c k=v commit`, `git --no-pager commit`, `git  commit`.
+  [[ "$LG_TXT" =~ $LG_RE ]]
+}
+LG_NL=$'\n'
+LG_RE="(^|[[:space:](;&|\"'\`])([^[:space:];&|]*/)?git[^;&|${LG_NL}]*[^A-Za-z0-9_.-]commit(\$|[^A-Za-z0-9_.-])"
+LG_RE_OPT="git[^;&|${LG_NL}]*(-C|--git-dir|--work-tree)[^;&|${LG_NL}]*[^A-Za-z0-9_.-]commit(\$|[^A-Za-z0-9_.-])"
+LG_RE_REL="(-C|--git-dir|--work-tree)(=|[[:space:]]+)[^/[:space:]]"
+
+# lg_count — count the directory-selecting constructs of LG_TXT (#899): the words
+# `cd`/`pushd`/`popd` in LG_NCD, the options `-C`/`--git-dir`/`--work-tree`
+# (`=` forms too) in LG_NOPT. Over-counting (a quoted word, `make -C`) only
+# makes the callers refuse more, never less.
+LG_NCD=0
+LG_NOPT=0
+LG_NCM=0
+lg_count() {
+  local toks
+  toks="$(printf '%s' "$LG_TXT" | LC_ALL=C tr -cs 'A-Za-z0-9_.-' '\n')"
+  LG_NCD="$(printf '%s\n' "$toks" | grep -cxE 'cd|pushd|popd')"
+  LG_NOPT="$(printf '%s\n' "$toks" | grep -cxE -- '-C|--git-dir|--work-tree')"
+  # `git … commit` pieces (one per `;` `&` `|` newline piece): the target of one
+  # of several commits cannot be told from the text alone.
+  LG_NCM=$(($(printf '%s\n' "$LG_TXT" | LC_ALL=C grep -oE 'git[^;&|]*[^A-Za-z0-9_.-]commit($|[^A-Za-z0-9_.-])' | wc -l)))
 }
 
 # Not \001: bash 3.2 does not split on it when it is in IFS.
@@ -721,8 +773,8 @@ cf_shell_payload() {
 
 # Does the split segment run a shell that reads its script from stdin (a
 # heredoc, a pipe, `-s`, `-`, `< file`, `source /dev/stdin`)? The script text
-# is then not visible to the lexer, so the caller treats the command as
-# "unsure" (legacy matcher + fail-closed target). Over-triggering is fine.
+# is then not visible to the lexer, so the caller keeps its text as a hidden `Y`
+# record (legacy matcher + fail-closed target). Over-triggering is fine.
 cf_reads_stdin_shell() {
   local k j t o
   for ((k = 0; k < SW_N; k++)); do
@@ -821,19 +873,26 @@ cf_words() {
 # segments stay authoritative and the hidden code's text is kept in the stream as
 # an `X<text>` record, right after the segment that runs it, so
 # `resolve_commit_targets` matches it (`legacy_matches`) against the base in
-# effect there. The text is the interpreter segment's words (inline `-c`/`-e`
-# code); for an interpreter that reads stdin also the previous segment's words (a
-# pipe source) and the heredoc bodies that follow (`H` lexer records, appended to
-# the pending `X` records; over-triggering is fine).
+# effect there. For code given as an argument (`-c`/`-e`) the text is the
+# interpreter segment's words.
+#
+# #899: code read from stdin is never narrowed. A shell reading its script from
+# stdin (`| sh`, `sh <<EOF`, `bash <<<`, `sh < file`, `source /dev/stdin`) and an
+# interpreter whose code arrives on stdin leave a `Y<CF_TOP>` record: CF_TOP is the
+# whole top-level command text (also inside nested `bash -c` payloads), because
+# what the reader receives may be transformed (escapes, `%` formats, `cat file`,
+# an outer variable) and cannot be rebuilt from the words.
 CF_FAIL=0
-CF_XPEND=()
 CF_REC=()
+CF_TOP=""
+
 cf_collect() {
-  local str="$1" depth="$2" recs=() n i j rec payload prev="" x bd=0 bfail=0
+  local str="$1" depth="$2" recs=() n i rec payload bd=0 bfail=0
   if [ "$depth" -gt 3 ]; then
     CF_FAIL=1
     return 0
   fi
+  [ "$depth" = 0 ] && CF_TOP="$str"
   lx_run "$str"
   if [ "$LX_FAIL" = 1 ]; then
     CF_FAIL=1
@@ -843,11 +902,9 @@ cf_collect() {
   for ((i = 0; i < n; i++)); do recs[i]="${LX_OUT[i]}"; done
   for ((i = 0; i < n; i++)); do
     rec="${recs[i]}"
-    if [ "${rec:0:1}" = H ]; then
-      for j in ${CF_XPEND[@]+"${CF_XPEND[@]}"}; do CF_REC[j]="${CF_REC[j]} ${rec#H}"; done
-      CF_XPEND=()
-      continue
-    fi
+    # Heredoc bodies and pipe sources need no record of their own: hidden code
+    # fed through stdin is matched against the whole command text (CF_TOP).
+    if [ "${rec:0:1}" = H ]; then continue; fi
     # B / E bracket the records of an unquoted `${…}` body (lx_body). Whatever
     # makes the whole command unsure inside it (a shell reading its script from
     # stdin, a payload the lexer cannot read) only keeps the body's text as an
@@ -881,24 +938,22 @@ cf_collect() {
             bfail=1
           fi
         elif cf_reads_stdin_shell; then
-          [ "$bd" -gt 0 ] || { CF_FAIL=1; return 0; }
-          bfail=1
+          # The script is not visible to the lexer (#899): kept as hidden shell
+          # text (`Y`) right after the segment. It is the whole top-level command,
+          # never a rebuilt pipe source: a transform (escapes, `%` formats, a file
+          # read by `cat`, an outer variable) could make the shell read anything.
+          CF_REC[${#CF_REC[@]}]="Y$CF_TOP"
+          [ "$bd" -gt 0 ] && bfail=1
         elif cf_interpreter_code; then
-          cf_words
-          x="X$CF_WTXT"
           if [ "$CF_ISTDIN" = 1 ]; then
-            CF_XPEND[${#CF_XPEND[@]}]=${#CF_REC[@]}
-            if [ -n "$prev" ]; then
-              cf_split "${prev#S}"
-              cf_words
-              x="$x$CF_WTXT"
-            fi
+            # Code arriving on stdin: same as a shell reading stdin.
+            CF_REC[${#CF_REC[@]}]="Y$CF_TOP"
+          else
+            cf_words
+            CF_REC[${#CF_REC[@]}]="X$CF_WTXT"
           fi
-          CF_REC[${#CF_REC[@]}]="$x"
         fi
-        prev="$rec"
         ;;
-      *) prev="" ;;
     esac
   done
 }
@@ -1017,12 +1072,23 @@ tgt_fail() {
   TGT_N=$((TGT_N + 1))
 }
 
+# hidden_dep — a matching hidden-code record (`X`/`Y`) in a function body, at the
+# body's own shell level, whose target depends on the base: marks the body (`fcm`
+# of resolve_commit_targets, through dynamic scoping).
+# shellcheck disable=SC2154
+hidden_dep() {
+  if [ "$fsp" -gt 0 ] && [ "$sp" = "${fsub[fsp-1]}" ]; then
+    lg_count
+    if [ "$LG_NOPT" = 0 ] || [[ "$LG_TXT" =~ $LG_RE_REL ]]; then fcm[fsp-1]=1; fi
+  fi
+}
+
 # Walk the lexed records: track `cd` (scoped by subshell markers) and resolve
 # each commit segment's target.
 resolve_commit_targets() {
   local base braw rec i n j v f ok cur raw pok fd=0 pr="" prev=""
   local fbase=() fbraw=() fpsp=() fsub=() fnest=() fname=() fsp=0 lname="" fdn=""
-  local fcd=() fnn=() fnk=0
+  local fcd=() fnn=() fnk=0 fcm=() fmn=() fmb=() fmk=0 s0 dep
   local bstack=() rstack=() psstack=() sp=0 pstack=() prstack=() psp=0 s fs0 cmd ccmd chg
   base="$(cd "$PWD" 2>/dev/null && pwd)" || base="$PWD"
   braw=""
@@ -1067,6 +1133,24 @@ resolve_commit_targets() {
         if legacy_matches; then
           legacy_target "$base" 0 "$braw"
           if [ "$LT_UNRES" = 1 ]; then tgt_fail "$LT_RAW"; else tgt_note "$LT_DIR"; fi
+          hidden_dep
+        fi
+        continue
+        ;;
+      Y*)
+        fd=0
+        # A shell reading its script from stdin: it may change directory, so a
+        # `cd`/`pushd`/`popd`, or several `-C`/`--git-dir`/`--work-tree`, refuse.
+        LG_TXT="${rec#Y}"
+        if legacy_matches; then
+          lg_count
+          if [ "$LG_NCD" -gt 0 ] || [ "$LG_NOPT" -gt 1 ]; then
+            tgt_fail "a shell reading its script from stdin changes directory"
+          else
+            legacy_target "$base" 0 "$braw"
+            if [ "$LT_UNRES" = 1 ]; then tgt_fail "$LT_RAW"; else tgt_note "$LT_DIR"; fi
+            hidden_dep
+          fi
         fi
         continue
         ;;
@@ -1074,28 +1158,50 @@ resolve_commit_targets() {
     cf_split "${rec#S}"
     lname=""
     [ "$SW_N" -ge 1 ] && lname="${SW_T[SW_N-1]}"
-    if [ "$fsp" -gt 0 ] && [ "${SW_T[0]:-}" = "}" ]; then
-      fnest[fsp-1]=$((fnest[fsp-1] - 1))
-      if [ "${fnest[fsp-1]}" -le 0 ]; then
-        fsp=$((fsp - 1))
-        # A later call `name` leaves the base unresolved when the body changed directory.
-        if [ "${fcd[fsp]:-0}" = 1 ]; then
-          fnn[fnk]="${fname[fsp]}"
-          fnk=$((fnk + 1))
-        fi
-        fcd[fsp]=0
-        base="${fbase[fsp]}"
-        braw="${fbraw[fsp]}"
-        psp="${fpsp[fsp]}"
-        sp="${fsub[fsp]}"
+    # Inside a function body, leading `fi` `done` `esac` `}` words are consumed
+    # (#899): `}` may follow them without a `;` (`if …; fi }`), and `} }` closes two.
+    s0=0
+    if [ "$fsp" -gt 0 ]; then
+      while [ "$s0" -lt "$SW_N" ]; do
+        case "${SW_T[s0]}" in
+          fi | done | 'esac') ;;
+          '}')
+            [ "$fsp" -gt 0 ] || break
+            fnest[fsp-1]=$((fnest[fsp-1] - 1))
+            if [ "${fnest[fsp-1]}" -le 0 ]; then
+              fsp=$((fsp - 1))
+              # A later call `name` leaves the base unresolved when the body changed directory.
+              if [ "${fcd[fsp]:-0}" = 1 ]; then
+                fnn[fnk]="${fname[fsp]}"
+                fnk=$((fnk + 1))
+              fi
+              # A later call after the base changed refuses when the body's commit depended on it.
+              if [ "${fcm[fsp]:-0}" = 1 ]; then
+                fmn[fmk]="${fname[fsp]}"
+                fmb[fmk]="${fbase[fsp]}"
+                fmk=$((fmk + 1))
+              fi
+              fcd[fsp]=0
+              fcm[fsp]=0
+              base="${fbase[fsp]}"
+              braw="${fbraw[fsp]}"
+              psp="${fpsp[fsp]}"
+              sp="${fsub[fsp]}"
+            fi
+            ;;
+          *) break ;;
+        esac
+        s0=$((s0 + 1))
+      done
+      if [ "$s0" -gt 0 ] && [ "$s0" -ge "$SW_N" ]; then
+        fd=0
+        continue
       fi
-      fd=0
-      continue
     fi
     # Skip leading reserved/prefix words so `if cd p; then …`, `while cd p`
     # and `{ cd p; … }` update the base like a bare `cd p`.
-    s=0
-    fs0=0
+    s=$s0
+    fs0=$s0
     while [ "$s" -lt "$SW_N" ]; do
       case "${SW_T[s]}" in
         function)
@@ -1116,6 +1222,7 @@ resolve_commit_targets() {
             fsub[fsp]="$sp"
             fnest[fsp]=1
             fcd[fsp]=0
+            fcm[fsp]=0
             fname[fsp]="$fdn"
             fsp=$((fsp + 1))
           elif [ "$fsp" -gt 0 ]; then
@@ -1139,6 +1246,11 @@ resolve_commit_targets() {
       case "${SW_T[j]}" in [A-Za-z_]*=*) continue ;; esac
       ccmd="${SW_T[j]}"
       break
+    done
+    for ((j = 0; j < fmk; j++)); do
+      if [ -n "$ccmd" ] && [ "${fmn[j]}" = "$ccmd" ] && { [ -z "$base" ] || [ "$base" != "${fmb[j]}" ]; } && ! { [ "${CF_REC[i+1]:-}" = "(" ] && [ "${CF_REC[i+2]:-}" = ")" ]; }; then
+        tgt_fail "call to $ccmd after a directory change (its body commits)"
+      fi
     done
     for ((j = 0; j < fnk; j++)); do
       if [ -n "$ccmd" ] && [ "${fnn[j]}" = "$ccmd" ] && ! { [ "${CF_REC[i+1]:-}" = "(" ] && [ "${CF_REC[i+2]:-}" = ")" ]; }; then
@@ -1226,6 +1338,18 @@ resolve_commit_targets() {
     elif [ -z "$cur" ]; then
       ok=0
     fi
+    # In a function body: does this commit's target depend on the base in effect?
+    if [ "$fsp" -gt 0 ] && [ "$sp" = "${fsub[fsp-1]}" ]; then
+      dep=1
+      if [ "$CM_CN" -gt 0 ]; then
+        case "${CM_CV[0]}" in /*) dep=0 ;; esac
+      elif [ -n "$CM_WT" ]; then
+        case "$CM_WT" in /*) dep=0 ;; esac
+      elif [ -n "$CM_GD" ]; then
+        case "$CM_GD" in /*) dep=0 ;; esac
+      fi
+      [ "$dep" = 1 ] && fcm[fsp-1]=1
+    fi
     if [ "$ok" = 1 ] && [ -n "$cur" ]; then
       tgt_note "$cur"
     else
@@ -1243,10 +1367,41 @@ LT_DIR=""
 LT_UNRES=0
 LT_RAW=""
 legacy_target() {
-  local v="" f=0
+  local v="" f=0 tot=0
   LT_DIR="$1"
   LT_UNRES=0
   LT_RAW=""
+  lg_count
+  # Several commits and a directory-selecting construct: which commit it belongs
+  # to cannot be told from the text, so the target is unresolved.
+  if [ "$LG_NCM" -gt 1 ] && [ $((LG_NOPT + (LG_NCD * $2))) -ge 1 ]; then
+    LT_UNRES=1
+    LT_RAW="several commits and a directory change in a command that could not be read safely"
+    return 0
+  fi
+  if [ "$2" = 1 ]; then
+    # The whole-command fallback (#899) never guesses: with more than one
+    # directory-selecting construct, or one that is not clearly the commit's own,
+    # the target is unresolved. Exactly one is read: a `-C`/`--git-dir`/
+    # `--work-tree` inside a `git … commit` run, or a `cd` that starts the text.
+    tot=$((LG_NCD + LG_NOPT))
+    if [ "$tot" -gt 1 ]; then
+      LT_UNRES=1
+      LT_RAW="several directory changes in a command that could not be read safely"
+      return 0
+    elif [ "$tot" = 1 ]; then
+      if [ "$LG_NOPT" = 1 ]; then
+        [[ "$LG_TXT" =~ $LG_RE_OPT ]] || tot=-1
+      else
+        [[ "$LG_TXT" =~ ^[[:space:]]*cd[[:space:]] ]] || tot=-1
+      fi
+      if [ "$tot" = -1 ]; then
+        LT_UNRES=1
+        LT_RAW="a directory change that is not clearly the commit's own, in a command that could not be read safely"
+        return 0
+      fi
+    fi
+  fi
   if printf '%s' "$LG_TXT" | grep -qE 'git[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-C[[:space:]]'; then
     v="$(printf '%s' "$LG_TXT" | sed -nE "s/.*git[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-C[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]]+)).*/\3\4\5/p")"
   elif printf '%s' "$LG_TXT" | grep -qE -- '--work-tree(=|[[:space:]])'; then
@@ -1257,7 +1412,10 @@ legacy_target() {
     v="$(printf '%s' "$LG_TXT" | sed -nE "s/^[[:space:]]*cd[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]&;|]+)).*/\2\3\4/p")"
   fi
   if [ -z "$v" ]; then
-    if [ -z "$LT_DIR" ]; then
+    if [ "$tot" = 1 ]; then
+      LT_UNRES=1
+      LT_RAW="a directory change that could not be read, in a command that could not be read safely"
+    elif [ -z "$LT_DIR" ]; then
       LT_UNRES=1
       LT_RAW="$3"
     fi
