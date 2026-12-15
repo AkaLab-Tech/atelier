@@ -164,7 +164,13 @@ fi
 #          refuse, else its own option or the base in effect applies.
 #        - A single `|` leaves a `P` record (skipped by `resolve_commit_targets`):
 #          the segments joined by `P` are one pipeline, whose words are the source
-#          text of an `X`/`Y` record.
+#          text of an `X`/`Y` record. When the pipe source is not a plain run of
+#          simple commands (a `( … )`/`{ … }` group, a closing `fi`/`done`, a
+#          `<(…)`, a group after the pipe) its text cannot be rebuilt: the `Y`
+#          record then carries the whole command text, as before #899.
+#        - `legacy_target` refuses (target-unresolved) text with more than one
+#          `git … commit` piece and any `-C`/`--git-dir`/`--work-tree` (and, for the
+#          whole-command fallback, `cd`): which commit it selects cannot be told.
 #        - In a function body the leading words `fi` `done` `esac` `}` of a segment
 #          are consumed, each `}` closing a body (`if …; fi }`, `{ … } }`).
 #        - A body whose commit depends on the base (no absolute `-C`/`--git-dir`/
@@ -207,11 +213,15 @@ LG_RE_REL="(-C|--git-dir|--work-tree)(=|[[:space:]]+)[^/[:space:]]"
 # makes the callers refuse more, never less.
 LG_NCD=0
 LG_NOPT=0
+LG_NCM=0
 lg_count() {
   local toks
   toks="$(printf '%s' "$LG_TXT" | LC_ALL=C tr -cs 'A-Za-z0-9_.-' '\n')"
   LG_NCD="$(printf '%s\n' "$toks" | grep -cxE 'cd|pushd|popd')"
   LG_NOPT="$(printf '%s\n' "$toks" | grep -cxE -- '-C|--git-dir|--work-tree')"
+  # `git … commit` pieces (one per `;` `&` `|` newline piece): the target of one
+  # of several commits cannot be told from the text alone.
+  LG_NCM=$(($(printf '%s\n' "$LG_TXT" | LC_ALL=C grep -oE 'git[^;&|]*[^A-Za-z0-9_.-]commit($|[^A-Za-z0-9_.-])' | wc -l)))
 }
 
 # Not \001: bash 3.2 does not split on it when it is in IFS.
@@ -894,7 +904,7 @@ CF_XPEND=()
 CF_REC=()
 cf_collect() {
   local str="$1" depth="$2" recs=() n i j rec payload prev="" x bd=0 bfail=0
-  local chain=() pcont=0
+  local chain=() pcont=0 pbrk=0 pclose=0
   if [ "$depth" -gt 3 ]; then
     CF_FAIL=1
     return 0
@@ -933,6 +943,10 @@ cf_collect() {
       P)
         # A pipe: the segment before it feeds the next one's stdin.
         CF_REC[${#CF_REC[@]}]="P"
+        # A pipe source that is not a plain run of simple commands (a group, a
+        # closing `fi`/`done`/`}`, a `<(…)`) cannot be rebuilt as text: a shell
+        # reading its script from stdin after it falls back to the whole text.
+        if [ -z "$prev" ] || [ "$pclose" = 1 ]; then pbrk=1; fi
         pcont=1
         continue
         ;;
@@ -941,6 +955,7 @@ cf_collect() {
     case "$rec" in
       S*)
         cf_split "${rec#S}"
+        case "${SW_T[0]:-}" in '}' | fi | done | 'esac') pclose=1 ;; *) pclose=0 ;; esac
         if cf_shell_payload; then
           payload="$CF_PAYLOAD"
           CF_REC[${#CF_REC[@]}]="("
@@ -959,7 +974,9 @@ cf_collect() {
           cf_words
           x="Y$CF_WTXT"
           CF_XPEND[${#CF_XPEND[@]}]=${#CF_REC[@]}
-          if [ "$pcont" = 1 ]; then
+          if [ "$pbrk" = 1 ]; then
+            x="Y$str"
+          elif [ "$pcont" = 1 ]; then
             cf_pipe_text ${chain[@]+"${chain[@]}"}
             x="$x$CF_STXT"
           fi
@@ -985,6 +1002,7 @@ cf_collect() {
         prev="$rec"
         ;;
       *)
+        [ "$pcont" = 1 ] && pbrk=1
         prev=""
         chain=()
         pcont=0
@@ -1408,12 +1426,19 @@ legacy_target() {
   LT_DIR="$1"
   LT_UNRES=0
   LT_RAW=""
+  lg_count
+  # Several commits and a directory-selecting construct: which commit it belongs
+  # to cannot be told from the text, so the target is unresolved.
+  if [ "$LG_NCM" -gt 1 ] && [ $((LG_NOPT + (LG_NCD * $2))) -ge 1 ]; then
+    LT_UNRES=1
+    LT_RAW="several commits and a directory change in a command that could not be read safely"
+    return 0
+  fi
   if [ "$2" = 1 ]; then
     # The whole-command fallback (#899) never guesses: with more than one
     # directory-selecting construct, or one that is not clearly the commit's own,
     # the target is unresolved. Exactly one is read: a `-C`/`--git-dir`/
     # `--work-tree` inside a `git … commit` run, or a `cd` that starts the text.
-    lg_count
     tot=$((LG_NCD + LG_NOPT))
     if [ "$tot" -gt 1 ]; then
       LT_UNRES=1
