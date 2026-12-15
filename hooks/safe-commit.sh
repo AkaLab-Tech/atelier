@@ -902,6 +902,35 @@ cf_pipe_text() {
 CF_FAIL=0
 CF_XPEND=()
 CF_REC=()
+CF_YN=()
+CF_YW=()
+
+# Is the text plain literal (no expansion, backtick or input redirect)?
+cf_lit() {
+  case "$1" in *'$'* | *'`'* | *'<'*) return 1 ;; esac
+  return 0
+}
+
+# Do the raw `S` records given feed text through unchanged: the first one
+# echo/printf, the rest tee/cat, all literal? Anything else may build the script
+# from a file or a transform, so the caller keeps the whole command text.
+cf_pipe_literal() {
+  local r idx=0
+  for r in "$@"; do
+    cf_split "${r#S}"
+    cf_words
+    cf_lit "$CF_WTXT" || return 1
+    [ "$SW_N" -ge 1 ] || return 1
+    cf_base "${SW_T[0]}"
+    if [ "$idx" = 0 ]; then
+      case "$CF_B" in echo | printf) ;; *) return 1 ;; esac
+    else
+      case "$CF_B" in tee | cat) ;; *) return 1 ;; esac
+    fi
+    idx=$((idx + 1))
+  done
+  return 0
+}
 cf_collect() {
   local str="$1" depth="$2" recs=() n i j rec payload prev="" x bd=0 bfail=0
   local chain=() pcont=0 pbrk=0 pclose=0
@@ -919,7 +948,18 @@ cf_collect() {
   for ((i = 0; i < n; i++)); do
     rec="${recs[i]}"
     if [ "${rec:0:1}" = H ]; then
-      for j in ${CF_XPEND[@]+"${CF_XPEND[@]}"}; do CF_REC[j]="${CF_REC[j]} ${rec#H}"; done
+      for j in ${CF_XPEND[@]+"${CF_XPEND[@]}"}; do
+        if [ "${CF_REC[j]:0:1}" = Y ]; then
+          # A heredoc body feeds the shell: narrow only when both are literal.
+          if [ -n "${CF_YN[j]:-}" ] && cf_lit "${rec#H}"; then
+            CF_REC[j]="${CF_YN[j]} ${rec#H}"
+          else
+            CF_REC[j]="${CF_YW[j]}"
+          fi
+        else
+          CF_REC[j]="${CF_REC[j]} ${rec#H}"
+        fi
+      done
       CF_XPEND=()
       continue
     fi
@@ -973,13 +1013,31 @@ cf_collect() {
           # bodies. The lexed segments stay authoritative.
           cf_words
           x="Y$CF_WTXT"
+          yn=""
           CF_XPEND[${#CF_XPEND[@]}]=${#CF_REC[@]}
-          if [ "$pbrk" = 1 ]; then
+          # The narrow text (shell words + the pipe that feeds it + heredoc
+          # bodies) is used only when all of it is plain literal text. Anything
+          # that could bring the script from elsewhere (a `$` expansion, a backtick,
+          # a `<` input redirect or `<(…)`, a source that is not echo/printf
+          # through tee/cat) keeps the whole command text, as before #899.
+          if [ "$pbrk" = 1 ] || ! cf_lit "$CF_WTXT"; then
             x="Y$str"
           elif [ "$pcont" = 1 ]; then
             cf_pipe_text ${chain[@]+"${chain[@]}"}
-            x="$x$CF_STXT"
+            if cf_pipe_literal ${chain[@]+"${chain[@]}"}; then
+              yn="$x$CF_STXT"
+              x="$yn"
+            else
+              x="Y$str"
+            fi
+          else
+            # No pipe: the stdin is the caller's, a redirect or `exec` before it
+            # may name a file. Narrow only once a literal heredoc body arrives.
+            yn="$x"
+            x="Y$str"
           fi
+          CF_YN[${#CF_REC[@]}]="$yn"
+          CF_YW[${#CF_REC[@]}]="Y$str"
           CF_REC[${#CF_REC[@]}]="$x"
           [ "$bd" -gt 0 ] && bfail=1
         elif cf_interpreter_code; then

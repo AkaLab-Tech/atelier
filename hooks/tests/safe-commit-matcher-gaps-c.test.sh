@@ -59,4 +59,48 @@ gc_case unres fix "c13 stdin shell text with two commits, one -C" \
 gc_case gated:p keep "c14 arithmetic shift, one git -C p commit, message says commit" \
   'echo $((1<<2)); git -C @P@ commit -m "fix commit bug"'
 
+echo "#899 stdin-fed shell, non-literal source: whole text as the baseline (review-fix cycle 2)"
+gc_case gated:cwd keep "c15 var then echo \$C | sh" \
+  'C='"'"'git commit -m x'"'"'; echo "$C" | sh'
+gc_case gated:cwd keep "c16 printf > file; sh < file" \
+  "printf 'git commit -m x' > s.sh; sh < s.sh"
+gc_case gated:cwd keep "c17 subshell var then echo | sh" \
+  '( C='"'"'git commit -m x'"'"'; echo "$C" | sh )'
+gc_case gated:cwd keep "c18 sh < f written earlier" \
+  "echo 'ls' > s.sh; echo 'git commit -m x' >> s.sh; sh < s.sh"
+gc_case gated:cwd keep "c19 sh <<< \$C" \
+  'C='"'"'git commit -m x'"'"'; sh <<< "$C"'
+gc_case gated:cwd keep "c20 bash -s < f" \
+  "printf 'git commit -m x' > s.sh; bash -s < s.sh"
+gc_case gated:cwd keep "c21 cat f | sh" \
+  "printf 'git commit -m x' > s.sh; cat s.sh | sh"
+gc_case gated:cwd keep "c22 exec sh < f" \
+  "printf 'git commit -m x' > s.sh; exec sh < s.sh"
+gc_case gated:cwd keep "c23 source /dev/stdin <<< \$C" \
+  'C='"'"'git commit -m x'"'"'; source /dev/stdin <<< "$C"'
+gc_case gated:cwd keep "c24 echo \$C | \$(command -v sh)" \
+  'C='"'"'git commit -m x'"'"'; echo "$C" | $(command -v sh)'
+gc_case gated:cwd keep "c25 exec < f; sh" \
+  "printf 'git commit -m x' > s.sh; exec < s.sh; sh"
+gc_case gated:cwd keep "c26 unquoted heredoc whose body is \$C" \
+  'C='"'"'git commit -m x'"'"'; sh <<Z'"${NL}"'$C'"${NL}"'Z'
+gc_case gated:cwd keep "c27 echo \$C | . /dev/stdin" \
+  'C='"'"'git commit -m x'"'"'; echo "$C" | . /dev/stdin'
+gc_case gated:cwd keep "c28 echo literal | tee | sh" \
+  "echo 'git commit' | tee /dev/null | sh"
+# Baseline gated cwd; refusing is allowed under never-weaker.
+gc_case unres keep "c29 var with cd, here-string to bash" \
+  'X='"'"'cd @P@; git commit'"'"'; bash <<< "$X"'
+# A shell with no pipe starts from whole text: a later direct commit is seen.
+gc_case gated:cwd fix "c30 plain sh then git -c a=b commit" \
+  "sh; git -c a=b commit"
+
+echo "#899 known shared gap: the baseline also skips these (separate follow-up)"
+gc_case none keep "c31 xargs sh -c (known gap, baseline also none)" \
+  'C='"'"'git commit -m x'"'"'; echo "$C" | xargs sh -c'
+gc_case none keep "c32 pipe into \"\$SHELL\" (known gap, baseline also none)" \
+  'C='"'"'git commit -m x'"'"'; echo "$C" | "$SHELL"'
+gc_case none keep "c33 sed between echo and sh (known gap, baseline also none)" \
+  'echo '"'"'git co'"'"' | sed '"'"'s/$/mmit -m x/'"'"' | sh'
+
 gc_finish "#899 matcher-gap (part c)"
