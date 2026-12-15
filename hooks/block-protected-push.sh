@@ -72,24 +72,31 @@ if [ -z "$command_str" ]; then
   exit 0
 fi
 
-# Fast path. Every route to a push goes through a git binary, so the only
-# pre-filter is the word `git` on a normalised copy of the command (quotes,
-# backslashes and line continuations removed, any letter case — the filesystem
-# may fold case), so `g\it`, `"g"it` and `GIT` still reach the parser. The old
-# literal `*git*push*` filter missed forms with no `push` subcommand
-# (aliases, plumbing) and obfuscated names.
-# (tr, not ${var//x/}: bash 3.2 substitution is quadratic on long commands)
-norm="$(printf '%s' "$command_str" | tr -d "\\\\\"'\n")"
+# Fast path. Invariant: it exits 0 only when no deep-scan block path (the layer
+# 1 floor, scan_script / scan_segment / gi_process / scan_runner_tokens and the
+# fail-closed size, depth and stdin-payload paths) can fire. Inventory of what
+# each block path needs in the command text, after quotes, backslashes and
+# newlines are removed and letters are lower-cased (the filesystem may fold case,
+# and the lexer joins `g"i"t` / `g\it` / a line continuation into one word):
+#   - a `git` or `git-*` command word (gi_process, git-push, git-send-pack,
+#     git-http-push, git-*, legacy_layer1, the oversize and depth fail-closed
+#     paths): the text `git`;
+#   - a word names_push accepts (an unresolved or glob command word, a runner
+#     argument next to an expansion): the text `push` or `send-pack`, whatever
+#     expansion, glob or brace characters surround it;
+#   - the depth and heredoc-failure fail-closed paths (could_be_push): `push` or
+#     `send-pack`;
+#   - text printf composes from its format and arguments (`%s` / `%b` / `%q`) and
+#     feeds a shell reading stdin: a word that is literal in neither the format nor
+#     any argument, so only `printf` plus `%` is required. The stdin shell may be
+#     any bash/sh/zsh/dash/ksh/ash, `source`, `.`, `eval` or a runner, so no
+#     narrower test on the shell word is made.
+# Anything else is allowed here. (tr, not ${var//x/}: bash 3.2 substitution is
+# quadratic on long commands)
+norm="$(printf '%s' "$command_str" | tr -d "\\\\\"'\n" | LC_ALL=C tr 'A-Z' 'a-z')"
 case "$norm" in
-  *[gG][iI][tT]*) ;;
-  # no literal git, but a variable / substitution could supply the command word
-  *push*'$'*|*push*'`'*|*'$'*push*|*'`'*push*) ;;
-  # a glob-spelled command word (`/usr/bin/g?t`) can resolve to git
-  *'*'*|*'?'*|*'['*)
-    case "$(printf '%s' "$norm" | LC_ALL=C tr 'A-Z' 'a-z')" in
-      *push*|*send-pack*) ;;
-      *) exit 0 ;;
-    esac ;;
+  *git*|*push*|*send-pack*) ;;
+  *printf*'%'*) ;;
   *) exit 0 ;;
 esac
 
