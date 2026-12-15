@@ -43,15 +43,20 @@ gc_case gated:p keep "f6 CODE through a pipe, a decoy commit after it" \
   'echo '\''import os; os.system("git -C @P@ commit -m a")'\'' | tee /dev/null | python3; echo commit'
 
 echo "#899 reviewer shapes: escapes, %c formats and echo -e spelling commit (a literal commit word elsewhere triggers the hook, as in gaps-d)"
-gc_case gated:p keep "f7 printf %c spells commit, -C literal, into sh" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "f7 printf %c spells commit, -C literal, into sh" \
   "printf 'git -C @P@ c%cmmit -m a' o | sh; echo commit"
-gc_case gated:p keep "f8 printf octal spells commit, -C literal, tee then sh" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "f8 printf octal spells commit, -C literal, tee then sh" \
   "printf 'git -C @P@ c\\157mmit -m a' | tee /dev/null | sh; echo commit"
-gc_case gated:p keep "f9 echo -e hex spells commit, -C literal, into bash" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "f9 echo -e hex spells commit, -C literal, into bash" \
   "echo -e 'git -C @P@ c\\x6fmmit -m a' | bash; echo commit"
-gc_case gated:p keep "f10 printf %c spells commit, python3 through cat" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "f10 printf %c spells commit, python3 through cat" \
   "printf 'import os; os.system(\"git -C @P@ c%cmmit -m a\")' o | cat | python3; echo commit"
-gc_case gated:p keep "f11 echo -e into node, literal -C p" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "f11 echo -e into node, literal -C p" \
   "echo -e 'require(\"child_process\").execSync(\"git -C @P@ c\\x6fmmit -m a\")' | node; echo commit"
 
 echo "#899 reviewer shape: the variable is set OUTSIDE the nested payload"

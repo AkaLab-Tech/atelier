@@ -32,26 +32,31 @@ gc_case gated:cwd keep "d1 printf octal spells cd, then commit" \
 # in the text, the baseline skipped too (known shared gap).
 gc_case none keep "d2 echo -e hex spells cd, commit spelled too" \
   "echo -e '\\x63d @P@; git c\\x6fmmit -m a' | sh"
-# The baseline skipped this; the hook now gates (cwd, the visible tree).
-gc_case gated:cwd fix "d3 printf %s spells -C, then commit" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:cwd.
+gc_case unres fix "d3 printf %s spells -C, then commit" \
   "printf 'git %s @P@ commit -m a' -C | sh"
 # The path comes from a format argument: not literal, refused as unresolved
 # (the baseline refused too).
 gc_case unres keep "d4 printf %s spells the path of a -C commit" \
   "printf 'git -C %s commit -m a' @P@ | sh"
-gc_case gated:p keep "d5 tee chain, escape spells commit" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "d5 tee chain, escape spells commit" \
   "printf 'git -C @P@ c\\157mmit -m a' | tee /dev/null | sh; echo commit"
-gc_case gated:p keep "d6 cat chain, format spells commit" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "d6 cat chain, format spells commit" \
   "printf 'git -C @P@ c%cmmit -m a' o | cat | sh; echo commit"
 gc_case gated:p keep "d7 literal commit and an escape in the same source" \
   "printf 'git -C @P@ commit -m a\\n' | sh"
 
 echo "#899 interpreter path: the same shapes (the full-text check now gates them)"
-gc_case gated:p keep "d8 printf escape spells commit in python3 code" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "d8 printf escape spells commit in python3 code" \
   "printf 'import os; os.system(\"git -C @P@ c\\157mmit -m a\")' | python3; echo commit"
-gc_case gated:p keep "d9 echo -e escape spells commit, piped to node" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "d9 echo -e escape spells commit, piped to node" \
   "echo -e 'require(\"child_process\").execSync(\"git -C @P@ c\\x6fmmit -m a\")' | node; echo commit"
-gc_case gated:p keep "d10 printf format spells commit, tee then python3" \
+# #902: now unres (stricter), the stdin-shell/interpreter text holds -C/--git-dir/--work-tree plus a commit word; was gated:p.
+gc_case unres keep "d10 printf format spells commit, tee then python3" \
   "printf 'import os; os.system(\"git -C @P@ c%cmmit -m a\")' o | tee /dev/null | python3; echo commit"
 gc_case gated:p keep "d11 printf escape through cat then node" \
   "printf 'x c\\157mmit' | cat | node; git -C @P@ commit -m a"
