@@ -158,16 +158,17 @@ fi
 #          is read only when it is a `-C`/`--git-dir`/`--work-tree` inside the same
 #          `git … commit` run or a `cd` that starts the text; anything else is
 #          `target-unresolved`.
-#        - A shell reading its script from stdin (`echo … | sh`, `bash <<EOF`)
-#          leaves a `Y` record like the `X` one, additive to the lexed segments: a
-#          `cd`/`pushd`/`popd` word or several `-C`/`--git-dir`/`--work-tree` in it
-#          refuse, else its own option or the base in effect applies.
-#        - A single `|` leaves a `P` record (skipped by `resolve_commit_targets`):
-#          the segments joined by `P` are one pipeline, whose words are the source
-#          text of an `X`/`Y` record. When the pipe source is not a plain run of
-#          simple commands (a `( … )`/`{ … }` group, a closing `fi`/`done`, a
-#          `<(…)`, a group after the pipe) its text cannot be rebuilt: the `Y`
-#          record then carries the whole command text, as before #899.
+#        - Code read from stdin is checked against the whole command, never a
+#          narrowed text. A shell reading its script from stdin (`echo … | sh`,
+#          `| xargs sh`, `bash <<EOF`, `bash <<<`, `sh < file`, `source /dev/stdin`)
+#          and an interpreter whose code arrives on stdin (pipe, heredoc, here-string,
+#          redirect) leave a `Y` record, additive to the lexed segments, holding the
+#          full top-level command text (`CF_TOP`; nested `bash -c` payloads use the
+#          outermost text too). A `Y` record that matches (`legacy_matches`) refuses
+#          (target-unresolved) when that text has a `cd`/`pushd`/`popd` word or more
+#          than one `-C`/`--git-dir`/`--work-tree`; else its own option or the base in
+#          effect applies. Code given as an argument (`python3 -c`, `node -e`) keeps
+#          the `X` record of its own words.
 #        - `legacy_target` refuses (target-unresolved) text with more than one
 #          `git … commit` piece and any `-C`/`--git-dir`/`--work-tree` (and, for the
 #          whole-command fallback, `cd`): which commit it selects cannot be told.
@@ -870,18 +871,6 @@ cf_words() {
   for ((k = 0; k < SW_N; k++)); do CF_WTXT="$CF_WTXT ${SW_T[k]}"; done
 }
 
-# CF_STXT = the words of the raw `S` records given as arguments, joined by spaces.
-CF_STXT=""
-cf_pipe_text() {
-  local r
-  CF_STXT=""
-  for r in "$@"; do
-    cf_split "${r#S}"
-    cf_words
-    CF_STXT="$CF_STXT$CF_WTXT"
-  done
-}
-
 # Lex <string> and append its records to CF_REC, re-lexing shell payloads.
 # Sets CF_FAIL=1 when the lexer is unsure (the text match then decides).
 #
@@ -889,55 +878,21 @@ cf_pipe_text() {
 # segments stay authoritative and the hidden code's text is kept in the stream as
 # an `X<text>` record, right after the segment that runs it, so
 # `resolve_commit_targets` matches it (`legacy_matches`) against the base in
-# effect there. The text is the interpreter segment's words (inline `-c`/`-e`
-# code); for an interpreter that reads stdin also the previous segment's words (a
-# pipe source) and the heredoc bodies that follow (`H` lexer records, appended to
-# the pending `X` records; over-triggering is fine).
+# effect there. For code given as an argument (`-c`/`-e`) the text is the
+# interpreter segment's words.
 #
-# #899: a shell that reads its script from stdin is treated the same way, with its
-# own tag `Y` (the hidden code is shell, so it may change directory). The pipe
-# source of an `X`/`Y` record is the whole pipeline before it: the lexer marks every
-# single `|` with a `P` record, and the `S` segments joined by `P` records are the
-# pipeline (`echo CODE | tee x | python3`).
+# #899: code read from stdin is never narrowed. A shell reading its script from
+# stdin (`| sh`, `sh <<EOF`, `bash <<<`, `sh < file`, `source /dev/stdin`) and an
+# interpreter whose code arrives on stdin leave a `Y<CF_TOP>` record: CF_TOP is the
+# whole top-level command text (also inside nested `bash -c` payloads), because
+# what the reader receives may be transformed (escapes, `%` formats, `cat file`,
+# an outer variable) and cannot be rebuilt from the words.
 CF_FAIL=0
-CF_XPEND=()
 CF_REC=()
-CF_YN=()
-CF_YW=()
 CF_TOP=""
 
-# Is the text plain literal (no expansion, backtick or input redirect)?
-cf_lit() {
-  case "$1" in *'$'* | *'`'* | *'<'*) return 1 ;; esac
-  return 0
-}
-
-# Do the raw `S` records given feed text through unchanged: the first one
-# echo/printf, the rest tee/cat, all literal? Anything else may build the script
-# from a file or a transform, so the caller keeps the whole command text.
-cf_pipe_literal() {
-  local r idx=0
-  for r in "$@"; do
-    cf_split "${r#S}"
-    cf_words
-    cf_lit "$CF_WTXT" || return 1
-    # echo -e, echo under sh and printf rewrite backslash escapes and `%` formats,
-    # so the written text is not what the shell reads.
-    case "$CF_WTXT" in *'\'* | *'%'*) return 1 ;; esac
-    [ "$SW_N" -ge 1 ] || return 1
-    cf_base "${SW_T[0]}"
-    if [ "$idx" = 0 ]; then
-      case "$CF_B" in echo | printf) ;; *) return 1 ;; esac
-    else
-      case "$CF_B" in tee | cat) ;; *) return 1 ;; esac
-    fi
-    idx=$((idx + 1))
-  done
-  return 0
-}
 cf_collect() {
-  local str="$1" depth="$2" recs=() n i j rec payload prev="" x bd=0 bfail=0
-  local chain=() pcont=0 pbrk=0 pclose=0
+  local str="$1" depth="$2" recs=() n i rec payload bd=0 bfail=0
   if [ "$depth" -gt 3 ]; then
     CF_FAIL=1
     return 0
@@ -952,22 +907,9 @@ cf_collect() {
   for ((i = 0; i < n; i++)); do recs[i]="${LX_OUT[i]}"; done
   for ((i = 0; i < n; i++)); do
     rec="${recs[i]}"
-    if [ "${rec:0:1}" = H ]; then
-      for j in ${CF_XPEND[@]+"${CF_XPEND[@]}"}; do
-        if [ "${CF_REC[j]:0:1}" = Y ]; then
-          # A heredoc body feeds the shell: narrow only when both are literal.
-          if [ -n "${CF_YN[j]:-}" ] && cf_lit "${rec#H}"; then
-            CF_REC[j]="${CF_YN[j]} ${rec#H}"
-          else
-            CF_REC[j]="${CF_YW[j]}"
-          fi
-        else
-          CF_REC[j]="${CF_REC[j]} ${rec#H}"
-        fi
-      done
-      CF_XPEND=()
-      continue
-    fi
+    # Heredoc bodies and pipe sources need no record of their own: hidden code
+    # fed through stdin is matched against the whole command text (CF_TOP).
+    if [ "${rec:0:1}" = H ]; then continue; fi
     # B / E bracket the records of an unquoted `${…}` body (lx_body). Whatever
     # makes the whole command unsure inside it (a shell reading its script from
     # stdin, a payload the lexer cannot read) only keeps the body's text as an
@@ -985,22 +927,12 @@ cf_collect() {
         fi
         continue
         ;;
-      P)
-        # A pipe: the segment before it feeds the next one's stdin.
-        CF_REC[${#CF_REC[@]}]="P"
-        # A pipe source that is not a plain run of simple commands (a group, a
-        # closing `fi`/`done`/`}`, a `<(…)`) cannot be rebuilt as text: a shell
-        # reading its script from stdin after it falls back to the whole text.
-        if [ -z "$prev" ] || [ "$pclose" = 1 ]; then pbrk=1; fi
-        pcont=1
-        continue
-        ;;
+      P) continue ;;
     esac
     CF_REC[${#CF_REC[@]}]="$rec"
     case "$rec" in
       S*)
         cf_split "${rec#S}"
-        case "${SW_T[0]:-}" in '}' | fi | done | 'esac') pclose=1 ;; *) pclose=0 ;; esac
         if cf_shell_payload; then
           payload="$CF_PAYLOAD"
           CF_REC[${#CF_REC[@]}]="("
@@ -1012,63 +944,21 @@ cf_collect() {
             bfail=1
           fi
         elif cf_reads_stdin_shell; then
-          # The script is not visible to the lexer (#899): like interpreter code it
-          # is kept as hidden text (`Y`, a shell: it may change directory), right
-          # after the segment, with the whole pipeline that feeds it and any heredoc
-          # bodies. The lexed segments stay authoritative.
-          cf_words
-          x="Y$CF_WTXT"
-          yn=""
-          CF_XPEND[${#CF_XPEND[@]}]=${#CF_REC[@]}
-          # The narrow text (shell words + the pipe that feeds it + heredoc
-          # bodies) is used only when all of it is plain literal text. Anything
-          # that could bring the script from elsewhere (a `$` expansion, a backtick,
-          # a `<` input redirect or `<(…)`, a source that is not echo/printf
-          # through tee/cat) keeps the whole command text, as before #899.
-          if [ "$pbrk" = 1 ] || ! cf_lit "$CF_WTXT"; then
-            x="Y$CF_TOP"
-          elif [ "$pcont" = 1 ]; then
-            cf_pipe_text ${chain[@]+"${chain[@]}"}
-            if cf_pipe_literal ${chain[@]+"${chain[@]}"}; then
-              yn="$x$CF_STXT"
-              x="$yn"
-            else
-              x="Y$CF_TOP"
-            fi
-          else
-            # No pipe: the stdin is the caller's, a redirect or `exec` before it
-            # may name a file. Narrow only once a literal heredoc body arrives.
-            yn="$x"
-            x="Y$CF_TOP"
-          fi
-          CF_YN[${#CF_REC[@]}]="$yn"
-          CF_YW[${#CF_REC[@]}]="Y$CF_TOP"
-          CF_REC[${#CF_REC[@]}]="$x"
+          # The script is not visible to the lexer (#899): kept as hidden shell
+          # text (`Y`) right after the segment. It is the whole top-level command,
+          # never a rebuilt pipe source: a transform (escapes, `%` formats, a file
+          # read by `cat`, an outer variable) could make the shell read anything.
+          CF_REC[${#CF_REC[@]}]="Y$CF_TOP"
           [ "$bd" -gt 0 ] && bfail=1
         elif cf_interpreter_code; then
-          cf_words
-          x="X$CF_WTXT"
           if [ "$CF_ISTDIN" = 1 ]; then
-            CF_XPEND[${#CF_XPEND[@]}]=${#CF_REC[@]}
-            if [ "$pcont" = 1 ]; then
-              cf_pipe_text ${chain[@]+"${chain[@]}"}
-              x="$x$CF_STXT"
-            elif [ -n "$prev" ]; then
-              cf_pipe_text "$prev"
-              x="$x$CF_STXT"
-            fi
+            # Code arriving on stdin: same as a shell reading stdin.
+            CF_REC[${#CF_REC[@]}]="Y$CF_TOP"
+          else
+            cf_words
+            CF_REC[${#CF_REC[@]}]="X$CF_WTXT"
           fi
-          CF_REC[${#CF_REC[@]}]="$x"
         fi
-        if [ "$pcont" = 1 ]; then chain[${#chain[@]}]="$rec"; else chain=("$rec"); fi
-        pcont=0
-        prev="$rec"
-        ;;
-      *)
-        [ "$pcont" = 1 ] && pbrk=1
-        prev=""
-        chain=()
-        pcont=0
         ;;
     esac
   done
@@ -1215,8 +1105,6 @@ resolve_commit_targets() {
   n=${#CF_REC[@]}
   for ((i = 0; i < n; i++)); do
     rec="${CF_REC[i]}"
-    # A pipe marker is not a command: it must not disturb the `name()` detection.
-    [ "$rec" = P ] && continue
     pr="$prev"
     prev="$rec"
     case "$rec" in
