@@ -86,17 +86,22 @@ fi
 #     expansion, glob or brace characters surround it;
 #   - the depth and heredoc-failure fail-closed paths (could_be_push): `push` or
 #     `send-pack`;
-#   - text printf composes from its format and arguments (`%s` / `%b` / `%q`) and
-#     feeds a shell reading stdin: a word that is literal in neither the format nor
-#     any argument, so only `printf` plus `%` is required. The stdin shell may be
-#     any bash/sh/zsh/dash/ksh/ash, `source`, `.`, `eval` or a runner, so no
-#     narrower test on the shell word is made.
+#   - text a literal payload producer feeds to a shell reading stdin (payload_add:
+#     `echo` args, `printf` format and arguments, `<<<` here-string words). The
+#     deep scan joins every producer into one payload, one newline after each piece,
+#     and re-lexes it, so a trailing backslash on one piece joins the next and
+#     `git` / `push` can be built across pieces or from `printf` `%s` / `%b` / `%q`
+#     with no single piece naming them: the text `echo`, `printf` or `<<<`, whether
+#     or not a `%` appears. The stdin shell may be any bash/sh/zsh/dash/ksh/ash,
+#     `source`, `.`, `eval` or a runner, so no narrower test on the shell word is
+#     made. (A heredoc body is not a producer: it is command text, already covered
+#     by the first two items.)
 # Anything else is allowed here. (tr, not ${var//x/}: bash 3.2 substitution is
 # quadratic on long commands)
 norm="$(printf '%s' "$command_str" | tr -d "\\\\\"'\n" | LC_ALL=C tr 'A-Z' 'a-z')"
 case "$norm" in
   *git*|*push*|*send-pack*) ;;
-  *printf*'%'*) ;;
+  *echo*|*printf*|*'<<<'*) ;;
   *) exit 0 ;;
 esac
 

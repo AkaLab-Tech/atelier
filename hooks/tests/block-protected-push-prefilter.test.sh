@@ -97,6 +97,52 @@ hb "upper-case PRINTF split" "PRINTF '%s%s %s%s origin main\\n' gi t pu sh | bas
 cls_end
 
 # =============================================================================
+cls "literal producers with no percent sign, pieced by trailing backslashes"
+# =============================================================================
+# The deep scan joins producer pieces with a newline after each and re-lexes, so a
+# piece ending in a backslash joins the next one. No `%` is needed anywhere.
+# The pieces split git and push, so the command text holds neither word, and none
+# has a `%`. Each piece ends in a lone backslash: the real printf writes it with no
+# newline, so the next piece's first character is escaped (`gi\` + `t pu\` + `sh`
+# runs as `git push`); the deep scan's newline join reads it as a continuation.
+hb "printf pieces into bash" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | bash"
+hb "printf pieces into sh" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | sh"
+hb "printf pieces into zsh" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | zsh"
+hb "printf pieces into bash -s" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | bash -s"
+hb "printf pieces into bash -s --" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | bash -s -- a"
+hb "printf pieces into source /dev/stdin" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | source /dev/stdin"
+hb "printf pieces into . /dev/stdin" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | . /dev/stdin"
+hb "printf pieces as a process substitution" "bash <(printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n')"
+hb "printf pieces, refspec to a protected branch split too" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin HEAD:ma\\'; printf 'in\\n'; } | bash"
+hb "quote-split producer name pr\"int\"f" "{ pr\"int\"f 'gi\\'; pr\"int\"f 't pu\\'; pr\"int\"f 'sh origin main\\n'; } | bash"
+hb "backslash-escaped producer name" "{ \\printf 'gi\\'; \\printf 't pu\\'; \\printf 'sh origin main\\n'; } | bash"
+hb "single and double quoted producer names" "{ 'printf' 'gi\\'; \"printf\" 't pu\\'; 'printf' 'sh origin main\\n'; } | bash"
+cls_end
+
+# =============================================================================
+cls "mixed producers building one script"
+# =============================================================================
+hb "printf pieces then a printf with a percent argument" "{ printf 'gi\\'; printf 't pu\\'; printf '%s origin main\\n' sh; } | bash"
+cls_end
+
+# =============================================================================
+cls "allowed: the same pieced shapes with a task branch destination"
+# =============================================================================
+ha "printf pieces, task branch" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin task/1-x\\n'; } | bash"
+ha "printf pieces, task branch refspec" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin HEAD:task/1-x\\n'; } | bash"
+ha "printf pieces with a percent argument, task branch" "{ printf 'gi\\'; printf 't pu\\'; printf '%s origin task/1-x\\n' sh; } | bash"
+ha "printf pieces with no stdin shell" "{ printf 'gi\\'; printf 't pu\\'; printf 'sh origin main\\n'; } | cat"
+cls_end
+
+# =============================================================================
+cls "allowed: producers that carry nothing"
+# =============================================================================
+ha "echo hello" 'echo hello'
+ha "printf one line" "printf 'x\\n'"
+ha "here-string into bash, plain command" "bash <<< 'ls'"
+cls_end
+
+# =============================================================================
 cls "allowed: ordinary commands with no git, push or printf shape"
 # =============================================================================
 ha "ls with a variable" 'ls "$HOME"'
