@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Shared harness for the #899 safe-commit matcher-gap tests
-# (hooks/tests/safe-commit-matcher-gaps-{a,b}.test.sh). Sourced, never run on
+# (hooks/tests/safe-commit-matcher-gaps-{a,b,c,d}.test.sh). Sourced, never run on
 # its own, and deliberately not named *.test.sh so run-all.sh does not
 # discover it.
 #

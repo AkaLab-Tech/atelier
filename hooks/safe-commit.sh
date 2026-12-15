@@ -904,6 +904,7 @@ CF_XPEND=()
 CF_REC=()
 CF_YN=()
 CF_YW=()
+CF_TOP=""
 
 # Is the text plain literal (no expansion, backtick or input redirect)?
 cf_lit() {
@@ -941,6 +942,7 @@ cf_collect() {
     CF_FAIL=1
     return 0
   fi
+  [ "$depth" = 0 ] && CF_TOP="$str"
   lx_run "$str"
   if [ "$LX_FAIL" = 1 ]; then
     CF_FAIL=1
@@ -1024,23 +1026,23 @@ cf_collect() {
           # a `<` input redirect or `<(…)`, a source that is not echo/printf
           # through tee/cat) keeps the whole command text, as before #899.
           if [ "$pbrk" = 1 ] || ! cf_lit "$CF_WTXT"; then
-            x="Y$str"
+            x="Y$CF_TOP"
           elif [ "$pcont" = 1 ]; then
             cf_pipe_text ${chain[@]+"${chain[@]}"}
             if cf_pipe_literal ${chain[@]+"${chain[@]}"}; then
               yn="$x$CF_STXT"
               x="$yn"
             else
-              x="Y$str"
+              x="Y$CF_TOP"
             fi
           else
             # No pipe: the stdin is the caller's, a redirect or `exec` before it
             # may name a file. Narrow only once a literal heredoc body arrives.
             yn="$x"
-            x="Y$str"
+            x="Y$CF_TOP"
           fi
           CF_YN[${#CF_REC[@]}]="$yn"
-          CF_YW[${#CF_REC[@]}]="Y$str"
+          CF_YW[${#CF_REC[@]}]="Y$CF_TOP"
           CF_REC[${#CF_REC[@]}]="$x"
           [ "$bd" -gt 0 ] && bfail=1
         elif cf_interpreter_code; then
