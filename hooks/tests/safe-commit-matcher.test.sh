@@ -390,9 +390,9 @@ run_case gated p "$CWD" 'X=${A:-$(date)}; cd <p> && git commit' \
 echo "#508 cycle 1 — interpreter code runs in the directory in effect where it runs"
 run_case gated p "$CWD" "cd <p> && python3 -c CODE" \
   "cd $P && $CODE_PY"
-run_case gated p "$CWD" "cd <p> && python3 heredoc CODE" \
+run_case unres - "$CWD" "cd <p> && python3 heredoc CODE" \
   "cd $P"$' && python3 - <<\'PY\'\n'"$CODE_LINE"$'\nPY'
-run_case gated p "$CWD" "cd <p> && echo CODE | python3 (pipe source)" \
+run_case unres - "$CWD" "cd <p> && echo CODE | python3 (pipe source)" \
   "cd $P && echo \"$CODE_LINE\" | python3"
 run_case gated p "$CWD" "pushd <p> && python3 -c CODE" \
   "pushd $P && $CODE_PY"
@@ -480,11 +480,11 @@ run_case gated cwd "$CWD" 'echo ${X:-"$((1<<2))"}; K' \
   'echo ${X:-"$((1<<2))"}; '"$K"
 run_case gated cwd "$CWD" 'echo PIPEB; K' \
   "echo $PIPEB; $K"
-run_case gated p "$CWD" 'echo PIPEB; cd <p> && git commit' \
+run_case unres - "$CWD" 'echo PIPEB; cd <p> && git commit' \
   "echo $PIPEB; cd $P && git commit -m x"
 run_case gated cwd "$CWD" 'K before PIPEB body' \
   "$K; echo $PIPEB"
-run_case gated p "$CWD" 'cd <p> && git commit before PIPEB body' \
+run_case unres - "$CWD" 'cd <p> && git commit before PIPEB body' \
   "cd $P && git commit -m x; echo $PIPEB"
 run_case gated cwd "$CWD" 'echo ${X:-$(bash -c "echo (")}; K' \
   'echo ${X:-$(bash -c "echo (")}; '"$K"

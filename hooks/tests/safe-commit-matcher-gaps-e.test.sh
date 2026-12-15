@@ -38,8 +38,8 @@ gc_case gated:cwd keep "e5 | bash in a nested bash -c 'sh -c'" \
   'export C="git commit -m x"; bash -c '\''sh -c "echo \"\$C\" | bash"'\'
 
 echo "#899 interpreter path inside a payload"
-# Baseline skipped too (the interpreter path has no variable resolution: shared gap).
-gc_case none keep "e6 echo \$C | python3 in bash -c" \
+# Baseline skipped; the full-text check of stdin-fed code now gates the cwd.
+gc_case gated:cwd keep "e6 echo \$C | python3 in bash -c" \
   'export C="git commit -m x"; bash -c '\''echo "$C" | python3'\'
 
 echo "#899 negatives: no commit anywhere stays none"

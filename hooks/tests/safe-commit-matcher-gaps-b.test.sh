@@ -35,7 +35,7 @@ gc_case gated:cwd keep "4a' echo ls | bash; git commit" \
   'echo ls | bash; git commit'
 gc_case gated:cwd fix "4a'' echo ls | sh; git --no-pager commit" \
   'echo ls | sh; git --no-pager commit'
-gc_case gated:p fix "4c echo ls | bash; cd p && git commit" \
+gc_case unres fix "4c echo ls | bash; cd p && git commit" \
   'echo ls | bash; cd @P@ && git commit'
 gc_case gated:p keep "4 git -C p commit after a stdin-fed shell" \
   'echo ls | bash; git -C @P@ commit'

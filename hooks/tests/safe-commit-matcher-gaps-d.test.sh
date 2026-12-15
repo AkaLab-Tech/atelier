@@ -46,12 +46,12 @@ gc_case gated:p keep "d6 cat chain, format spells commit" \
 gc_case gated:p keep "d7 literal commit and an escape in the same source" \
   "printf 'git -C @P@ commit -m a\\n' | sh"
 
-echo "#899 interpreter path: the same shapes (known shared gap: no literal check)"
-gc_case none keep "d8 printf escape spells commit in python3 code" \
+echo "#899 interpreter path: the same shapes (the full-text check now gates them)"
+gc_case gated:p keep "d8 printf escape spells commit in python3 code" \
   "printf 'import os; os.system(\"git -C @P@ c\\157mmit -m a\")' | python3; echo commit"
-gc_case none keep "d9 echo -e escape spells commit, piped to node" \
+gc_case gated:p keep "d9 echo -e escape spells commit, piped to node" \
   "echo -e 'require(\"child_process\").execSync(\"git -C @P@ c\\x6fmmit -m a\")' | node; echo commit"
-gc_case none keep "d10 printf format spells commit, tee then python3" \
+gc_case gated:p keep "d10 printf format spells commit, tee then python3" \
   "printf 'import os; os.system(\"git -C @P@ c%cmmit -m a\")' o | tee /dev/null | python3; echo commit"
 gc_case gated:p keep "d11 printf escape through cat then node" \
   "printf 'x c\\157mmit' | cat | node; git -C @P@ commit -m a"
