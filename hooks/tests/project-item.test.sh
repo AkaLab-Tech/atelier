@@ -91,7 +91,7 @@ LOG="$SHIM_DIR/calls.log"; CLOG="$SHIM_DIR/cache.log"
 # canned responses
 http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Plan body.\nA secondary rate limit is mentioned here.","projectItems":{"nodes":[
  {"project":{"number":99},"id":"PVTI_other","content":{"__typename":"Issue","number":12},"st":{"name":"Done"},"rd":null,"pr":null,"es":null},
- {"project":{"number":7},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":{"name":"ready"},"pr":{"name":"P1"},"es":{"text":"~2h"}}]}}}}}'
+ {"project":{"number":7,"owner":{"login":"AcmeOrg"}},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":{"name":"ready"},"pr":{"name":"P1"},"es":{"text":"~2h"}}]}}}}}'
 http200 "$SHIM_DIR/resp-node.http" '{"data":{"node":{"id":"PVTI_d","content":{"__typename":"DraftIssue","body":"Draft plan."},"st":{"name":"In Progress"},"rd":null,"pr":{"name":"P2"},"es":null}}}'
 http200 "$SHIM_DIR/resp-fields.http" '{"data":{"node":null,"repositoryOwner":{"projectV2":{"id":"PVT_1","fields":{"nodes":[{},
  {"id":"F_st","name":"Status","options":[{"id":"O_todo","name":"Todo"},{"id":"O_ip","name":"In Progress"},{"id":"O_done","name":"Done"}]},
@@ -135,7 +135,7 @@ has "$out" "atelier-project-cache refresh" && pass "uncached draft: tells the op
 
 echo "-- stale cached itemId is a cache miss (#799) --"
 NF='{"data":{"node":null},"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a node with the global id of '"'PVTI_gone'"'"}]}'
-http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Issue 12 body.","projectItems":{"nodes":[{"project":{"number":7},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":{"name":"ready"},"pr":{"name":"P1"},"es":{"text":"~2h"}}]}}}}}'
+http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Issue 12 body.","projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"AcmeOrg"}},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":{"name":"ready"},"pr":{"name":"P1"},"es":{"text":"~2h"}}]}}}}}'
 http200 "$SHIM_DIR/resp-node.http" "$NF"
 stale_setup() {  # $1 = cache row
   reset
@@ -151,7 +151,7 @@ stale_setup '{"id":"#12","itemId":"PVTI_gone","type":"Issue"}'
 out="$(bash "$PI" body 12 "$P" 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$out" = "Issue 12 body." ]; } && pass "stale issue itemId: body prints the issue body" || fail "stale issue body rc=$rc: $out"
 
-http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Issue 77 body.","projectItems":{"nodes":[{"project":{"number":7},"id":"PVTI_i77","content":{"__typename":"Issue","number":77},"st":{"name":"Done"},"rd":null,"pr":null,"es":null}]}}}}}'
+http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Issue 77 body.","projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"AcmeOrg"}},"id":"PVTI_i77","content":{"__typename":"Issue","number":77},"st":{"name":"Done"},"rd":null,"pr":null,"es":null}]}}}}}'
 stale_setup '{"id":"#77","itemId":"PVTI_gone","type":"DraftIssue"}'
 out="$(bash "$PI" get 77 "$P" 2>&1)"; rc=$?
 { [ "$rc" -eq 1 ] && has "$out" "atelier-project-cache refresh"; } && pass "stale draft itemId: exits 1 with the refresh hint" || fail "stale draft rc=$rc: $out"
@@ -187,7 +187,7 @@ bash "$PI" fields "$P2" >/dev/null 2>&1
 
 echo "-- body --"
 reset
-http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Plan body.\nA secondary rate limit is mentioned here.","projectItems":{"nodes":[{"project":{"number":7},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":null,"pr":null,"es":null}]}}}}}'
+http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Plan body.\nA secondary rate limit is mentioned here.","projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"AcmeOrg"}},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":null,"pr":null,"es":null}]}}}}}'
 out="$(bash "$PI" body 12 "$P" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && pass "body exits 0 even when the body text mentions a secondary rate limit (success is not wording-scanned)" || fail "body rc=$rc: $out"
 [ "$out" = "$(printf 'Plan body.\nA secondary rate limit is mentioned here.')" ] && pass "body prints the issue body verbatim" || fail "body: $out"
@@ -228,7 +228,7 @@ has "$out" "task-not-in-from-bucket" && pass "refusal names task-not-in-from-buc
 { [ ! -f "$CLOG" ] || [ "$(cnt "$CLOG" 'patch|')" = 0 ]; } && pass "refused move does not patch the cache" || fail "patched on refusal"
 
 reset
-http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"projectItems":{"nodes":[{"project":{"number":7},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":null,"pr":null,"es":null}]}}}}}'
+http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"AcmeOrg"}},"id":"PVTI_i12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":null,"pr":null,"es":null}]}}}}}'
 out="$(bash "$PI" set-status 12 inProgress --from roadmap "$P" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && pass "set-status --from <matching bucket> succeeds" || fail "set-status rc=$rc: $out"
 [ "$(cnt "$LOG" 'project|item-edit|--id|PVTI_i12|--project-id|PVT_1|--field-id|F_st|--single-select-option-id|O_ip|')" = 1 ] && pass "stateMap bucket inProgress resolves to the In Progress option; 1 item-edit" || fail "edit args: $(cat "$LOG")"
@@ -245,7 +245,7 @@ out="$(bash "$PI" set-status 77 Bogus "$P" 2>&1)"; rc=$?
 
 echo "-- id collision: draft #277 vs repo issue #277 (cache-first, identity check) --"
 issue_nodes() {  # $1 = JSON of extra keys for the project-7 item (aid / title)
-  http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Issue body.","projectItems":{"nodes":[{"project":{"number":7},"id":"PVTI_i277","content":{"__typename":"Issue","number":277'"$1"'},"st":{"name":"Done"},"rd":null,"pr":null,"es":null'"$2"'}]}}}}}'
+  http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"body":"Issue body.","projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"AcmeOrg"}},"id":"PVTI_i277","content":{"__typename":"Issue","number":277'"$1"'},"st":{"name":"Done"},"rd":null,"pr":null,"es":null'"$2"'}]}}}}}'
 }
 issue_nodes ',"title":"Some issue"' ''
 http200 "$SHIM_DIR/resp-node.http" '{"data":{"node":{"id":"PVTI_d277","content":{"__typename":"DraftIssue","body":"Draft 277 body."},"st":{"name":"Todo"},"rd":null,"pr":null,"es":null}}}'
@@ -311,6 +311,31 @@ out="$(bash "$PI" get 277 "$P" 2>&1)"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | jq -r .itemId)" = PVTI_i277 ]; } && pass "issue item with no Atelier ID and no title prefix is still accepted" || fail "no-identity rc=$rc: $out"
 [ "$(cnt "$LOG" 'api|graphql|')" = 1 ] && [ "$(cnt "$LOG" 'item-list')" = 0 ] && pass "uncached issue id: exactly 1 api graphql, 0 item-list" || fail "uncached issue calls: $(cat "$LOG")"
 
+echo "-- board owner check on the issue path (#832) --"
+owner_nodes() {  # $1 = owner object JSON (or empty for no owner key)
+  local o=""; [ -z "$1" ] || o=',"owner":'"$1"
+  http200 "$SHIM_DIR/resp-issue.http" '{"data":{"repository":{"issue":{"projectItems":{"nodes":[{"project":{"number":7'"$o"'},"id":"PVTI_o12","content":{"__typename":"Issue","number":12},"st":{"name":"Todo"},"rd":null,"pr":null,"es":null}]}}}}}'
+}
+reset
+owner_nodes '{"login":"OtherOrg"}'
+out="$(bash "$PI" get 12 "$P" 2>&1)"; rc=$?
+{ [ "$rc" -eq 1 ] && has "$out" "atelier-project-cache refresh"; } && pass "a same-numbered project (7) under another owner is not picked" || fail "foreign owner rc=$rc: $out"
+has "$out" "owned by another account" && pass "the refusal carries the cross-owner note" || fail "no cross-owner note: $out"
+[ "$(cnt "$LOG" 'item-list')" = 0 ] && pass "foreign owner: still no board sweep" || fail "item-list was called"
+reset
+owner_nodes '{"login":"OtherOrg"}'
+out="$(bash "$PI" set-ready 12 true "$P" 2>&1)"; rc=$?
+{ [ "$rc" -eq 1 ] && [ "$(cnt "$LOG" 'project|item-edit|')" = 0 ]; } && pass "foreign owner: set-ready refuses and never edits that item" || fail "foreign set-ready rc=$rc: $out"
+reset
+owner_nodes ''
+out="$(bash "$PI" get 12 "$P" 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && pass "a project node with no owner is not picked when the board owner is known" || fail "ownerless rc=$rc: $out"
+reset
+owner_nodes '{"login":"acmeorg"}'
+out="$(bash "$PI" get 12 "$P" 2>&1)"; rc=$?
+{ [ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | jq -r .itemId)" = PVTI_o12 ]; } && pass "owner login matches case-insensitively (acmeorg == AcmeOrg)" || fail "case-insensitive owner rc=$rc: $out"
+[ "$(cnt "$LOG" 'project { number owner {')" = 1 ] && pass "the issue query selects project.owner (Organization and User)" || fail "owner selection missing: $(cat "$LOG")"
+
 echo "-- rate limits: exit 4, one attempt, never retried --"
 rl_case() {  # $1 label  $2 kind  $3 wait-substring ; override files already written
   local label="$1" kind="$2" expect="$3" out rc
@@ -331,7 +356,7 @@ http200 "$SHIM_DIR/override.http" '{"errors":[{"type":"RATE_LIMITED","message":"
 rm -f "$SHIM_DIR/override.err" "$SHIM_DIR/override.rc"
 rl_case "primary (RATE_LIMITED on HTTP 200)" primary "retry after "
 # a clean 200 whose payload merely mentions the phrase is NOT a stop
-http200 "$SHIM_DIR/override.http" '{"data":{"repository":{"issue":{"projectItems":{"nodes":[{"project":{"number":7},"id":"PVTI_x","content":{"__typename":"Issue","number":12,"title":"secondary rate limit"},"st":{"name":"Todo"}}]}}}}}'
+http200 "$SHIM_DIR/override.http" '{"data":{"repository":{"issue":{"projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"AcmeOrg"}},"id":"PVTI_x","content":{"__typename":"Issue","number":12,"title":"secondary rate limit"},"st":{"name":"Todo"}}]}}}}}'
 rm -f "$LOG"
 out="$(bash "$PI" get 12 "$P" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && pass "a successful response mentioning 'secondary rate limit' does not stop" || fail "false positive: rc=$rc $out"
