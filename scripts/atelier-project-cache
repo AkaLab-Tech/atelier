@@ -148,7 +148,7 @@ TTL="${ATELIER_PROJECT_CACHE_TTL:-3600}"
 # answers with fields that have moved or been renamed, and nothing in the
 # output says so. An existing pre-versioned cache therefore refreshes exactly
 # once on first contact with this version, which is the intended migration.
-SCHEMA_VERSION=2
+SCHEMA_VERSION=3
 
 # GNU coreutils FIRST, BSD/macOS as fallback. Order matters: `stat -f %m` is BSD
 # syntax, but on GNU stat `-f` means --file-system, so it prints a multi-line
@@ -453,6 +453,11 @@ refresh() {
       priority: (.priority // null),
       estimate: (.estimate // null),
       repo:     (."target Repo" // null),
+      # The issue number is not a task id (next-id/duplicates ignore it); it only
+      # lets `get|body|patch|invalidate #N` find an Issue item that carries no
+      # Atelier ID and no #N title anchor, on boards whose owner differs from the
+      # repository owner (where repository.issue{projectItems} comes back empty).
+      issueNumber: (if .content.type == "Issue" then (.content.number // null) else null end),
       bodyBytes: (if .content.body == null then null else (.content.body | length) end)
     } ]
   }' "$RAW" > "$INDEX.tmp" 2>/dev/null || die "failed to build index"
@@ -541,6 +546,16 @@ _fetch_body() {
   rm -f "$resp" "$BODIES/$iid.md.tmp.$$"
 }
 
+# Shared id -> rows lookup (get|body|patch|invalidate). Rows whose id is `$w`
+# win. Only when none match and `$w` is purely numeric (#N, no letter suffix) do
+# id-less Issue rows with issueNumber N match; those come back with id set to
+# `$w` so callers see the shape they asked for.
+_ROWS_JQ='def rows($w): ([.items[] | select(.id == $w)]) as $a
+  | if ($a | length) > 0 then $a
+    elif ($w | test("^#[0-9]+$")) then
+      [ .items[] | select(.id == "" and .issueNumber != null and ("#" + (.issueNumber | tostring)) == $w) | .id = $w ]
+    else [] end;'
+
 # ---------------------------------------------------------------- commands
 case "$CMD" in
   path) printf '%s\n' "$DIR" ;;
@@ -553,7 +568,7 @@ case "$CMD" in
     if [ -n "$ID_ARG" ]; then
       want="$(norm_id "$ID_ARG")"
       [ -f "$INDEX" ] || { : > "$DIR/.stale"; printf 'no index yet; cache marked stale: %s\n' "$DIR"; exit 0; }
-      iid="$(jq -r --arg id "$want" 'first(.items[] | select(.id == $id) | .itemId) // empty' "$INDEX")"
+      iid="$(jq -r --arg id "$want" "$_ROWS_JQ"' first(rows($id)[] | .itemId) // empty' "$INDEX")"
       [ -n "$iid" ] || die "no item with id $want"
       _acquire_lock || die "another refresh holds the lock ($DIR/.lock); retry" 2
       rm -f "$BODIES/$iid.md"
@@ -570,7 +585,7 @@ case "$CMD" in
     [ "$HAS_STATUS" -eq 1 ] || [ "$HAS_READY" -eq 1 ] || die "patch needs --status and/or --ready"
     [ -f "$INDEX" ] || die "no cache to patch — run: atelier-project-cache refresh"
     want="$(norm_id "$ID_ARG")"
-    iid="$(jq -r --arg id "$want" 'first(.items[] | select(.id == $id) | .itemId) // empty' "$INDEX")"
+    iid="$(jq -r --arg id "$want" "$_ROWS_JQ"' first(rows($id)[] | .itemId) // empty' "$INDEX")"
     [ -n "$iid" ] || die "no item with id $want"
     _acquire_lock || die "another refresh holds the lock ($DIR/.lock); retry" 2
     _index_edit --arg iid "$iid" --argjson hs "$HAS_STATUS" --arg st "$SET_STATUS" --argjson hr "$HAS_READY" --arg rd "$SET_READY" \
@@ -618,17 +633,17 @@ index:   \(.indexBytes) bytes"' "$META" ;;
 
   get) ensure
     want="$(norm_id "$ID_ARG")"
-    n="$(jq --arg id "$want" '[ .items[] | select(.id == $id) ] | length' "$INDEX")"
+    n="$(jq --arg id "$want" "$_ROWS_JQ"' rows($id) | length' "$INDEX")"
     [ "$n" -gt 0 ] || die "no item with id $want"
     # A board can carry the same id twice (it happens). Emit the first match so
     # callers stay simple, but say so loudly — a silent pick is how the wrong
     # item gets edited.
     [ "$n" -gt 1 ] && printf 'atelier-project-cache: warning: %s matches %s items; showing the first. Run the duplicates subcommand to see them all.\n' "$want" "$n" >&2
-    jq --arg id "$want" 'first(.items[] | select(.id == $id))' "$INDEX" ;;
+    jq --arg id "$want" "$_ROWS_JQ"' first(rows($id)[])' "$INDEX" ;;
 
   body) ensure
     want="$(norm_id "$ID_ARG")"
-    iid="$(jq -r --arg id "$want" '.items[] | select(.id == $id) | .itemId' "$INDEX" | head -1)"
+    iid="$(jq -r --arg id "$want" "$_ROWS_JQ"' rows($id)[] | .itemId' "$INDEX" | head -1)"
     [ -n "$iid" ] || die "no item with id $want"
     if [ ! -f "$BODIES/$iid.md" ]; then
       [ -z "${ATELIER_PROJECT_CACHE_FIXTURE:-}" ] || die "item $want has no body"

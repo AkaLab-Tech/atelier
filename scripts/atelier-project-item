@@ -22,7 +22,13 @@
 #               (NOT_FOUND) and the row is not a DraftIssue, one
 #               repository.issue(number){projectItems} query for numeric ids,
 #               keeping the entry whose project.number matches this board;
-#            3. otherwise it fails and says to run `atelier-project-cache refresh`.
+#               (and, so a same-numbered project of another owner is never adopted,
+#               whose owner login matches `.githubProject.owner`);
+#            3. otherwise it fails. On a board owned by another account than the
+#               repository, repository.issue{projectItems} comes back empty, so
+#               resolution depends on a cache refreshed at least once since the
+#               item was added: the cache indexes an Issue item that has no Atelier
+#               ID and no #N title anchor by its issue number, and step 1 finds it.
 #          The repo is `.githubProject.repo` (owner/name) in .roadmap.json, else
 #          derived from the project's `origin` remote.
 # body     Prints the item body (the plan under planStorage: resident); one read.
@@ -221,11 +227,11 @@ _resolve_via_issue() {
   resp="$(mktemp)"
   sel='content { __typename ... on Issue { number title } } aid: fieldValueByName(name: "Atelier ID") { ...FV }'
   gh_graphql "$resp" --tolerate-not-found \
-    -f "query=query(\$owner: String!, \$name: String!, \$num: Int!) { rateLimit { cost remaining resetAt } repository(owner: \$owner, name: \$name) { issue(number: \$num) { $( [ "$withbody" = 1 ] && printf 'body ') projectItems(first: 10) { nodes { project { number } $sel $_ITEM_FIELDS } } } } } $_FV" \
+    -f "query=query(\$owner: String!, \$name: String!, \$num: Int!) { rateLimit { cost remaining resetAt } repository(owner: \$owner, name: \$name) { issue(number: \$num) { $( [ "$withbody" = 1 ] && printf 'body ') projectItems(first: 10) { nodes { project { number owner { ... on Organization { login } ... on User { login } } } $sel $_ITEM_FIELDS } } } } } $_FV" \
     -f "owner=$owner" -f "name=$name" -F "num=$num"
-  ITEM_JSON="$(jq -c --arg id "$WANT" --arg num "$num" --argjson pn "$NUMBER" --argjson wb "$withbody" "$_ITEM_JQ"'
+  ITEM_JSON="$(jq -c --arg id "$WANT" --arg num "$num" --argjson pn "$NUMBER" --arg po "$OWNER" --argjson wb "$withbody" "$_ITEM_JQ"'
     def own: ((.aid | fv) // ((.content.title // "") | capture("^#(?<n>[0-9]+[A-Za-z]*)")? | .n) // null) | if . == null then null else ltrimstr("#") end;
-    def pick: (first(.projectItems.nodes[]? | select(.project.number == $pn) | select(own == null or own == $num)) // null);
+    def pick: (first(.projectItems.nodes[]? | select(.project.number == $pn and ($po == "" or ((.project.owner.login // "") | ascii_downcase) == ($po | ascii_downcase))) | select(own == null or own == $num)) // null);
     (.data.repository.issue // null) as $i
     | if $i == null then empty
       else ($i | pick) as $n
@@ -265,11 +271,11 @@ resolve_item() {
       _read_node "$iid" "$withbody" && return 0
       # a stale draft itemId must never fall through to a repo issue with the same number
       [ "$(printf '%s' "$row" | jq -r '.type // empty')" = DraftIssue ] \
-        && die "cannot resolve $WANT without sweeping the board (the cached itemId is stale); run: atelier-project-cache refresh"
+        && die "cannot resolve $WANT without sweeping the board (the cached itemId is stale); run: atelier-project-cache refresh (on a board owned by another account an item resolves only after a refresh has seen it)"
     fi
   fi
   _resolve_via_issue "$withbody" && return 0
-  die "cannot resolve $WANT without sweeping the board (not an issue on this project, and the cached itemId is missing or stale); run: atelier-project-cache refresh"
+  die "cannot resolve $WANT without sweeping the board (not an issue on this project, and the cached itemId is missing or stale); run: atelier-project-cache refresh (on a board owned by another account an item resolves only after a refresh has seen it)"
 }
 
 # Item id for a write. A draft's itemId is stable, so the free offline cache
@@ -281,7 +287,7 @@ resolve_item_id() {
     [ -z "$iid" ] || { printf '%s' "$iid"; return 0; }
   fi
   if _resolve_via_issue 0; then printf '%s' "$ITEM_JSON" | jq -r '.itemId'; return 0; fi
-  die "cannot resolve $WANT without sweeping the board (not an issue on this project, and no cached itemId); run: atelier-project-cache refresh"
+  die "cannot resolve $WANT without sweeping the board (not an issue on this project, and no cached itemId); run: atelier-project-cache refresh (on a board owned by another account an item resolves only after a refresh has seen it)"
 }
 
 # ---------------------------------------------------------------- fields

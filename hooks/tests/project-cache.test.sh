@@ -326,7 +326,7 @@ jq -e '[.items[].id] == ["#101","#102","#103"]' "$NIDX" >/dev/null 2>&1 && pass 
 jq -e '.items[0] | .itemId=="I1" and .draftId=="D1" and .type=="DraftIssue" and .status=="Todo" and .ready=="ready" and .priority=="P1" and .estimate=="~2h" and .kind=="feat" and .repo=="acme-api" and .bodyBytes==null' "$NIDX" >/dev/null 2>&1 && pass "page-1 row carries every aliased field" || fail "row 0 wrong: $(jq -c '.items[0]' "$NIDX")"
 jq -e '.items[1] | .type=="Issue" and .status=="Done" and .draftId==null' "$NIDX" >/dev/null 2>&1 && pass "an Issue-backed row has no draft id" || fail "row 1 wrong: $(jq -c '.items[1]' "$NIDX")"
 jq -e '[.items[] | has("body")] | any | not' "$NIDX" >/dev/null 2>&1 && pass "paginated index carries no bodies" || fail "body leaked into the paginated index"
-jq -e '.schemaVersion==2 and .complete==true and .graphqlPoints==3 and .items==3' "$NDIR/meta.json" >/dev/null 2>&1 && pass "meta records schema 2, complete, 3 graphql points, 3 items" || fail "meta wrong: $(cat "$NDIR/meta.json")"
+jq -e '.schemaVersion==3 and .complete==true and .graphqlPoints==3 and .items==3' "$NDIR/meta.json" >/dev/null 2>&1 && pass "meta records schema 3, complete, 3 graphql points, 3 items" || fail "meta wrong: $(cat "$NDIR/meta.json")"
 has "$net_out" '3 items' && has "$net_out" '3 graphql points' && pass "refresh output reports items and points" || fail "refresh output: $net_out"
 [ "$(bash "$PC" next-id "$PN" --no-refresh 2>&1)" = "#104" ] && pass "next-id over the paginated index is #104" || fail "next-id wrong"
 [ "$(ncalls)" = 3 ] && pass "reads off a fresh cache make no further gh calls" || fail "a fresh read called gh"
@@ -594,6 +594,86 @@ TD="$(mktemp -d)"
 PATH="$MK_BIN:$PATH" TMPDIR="$TD" bash "$PC" refresh "$PN" --force >/dev/null 2>&1; rc=$?
 no_scratch "scratch: successful refresh" 0 "$rc" "$TD"
 rm -r "$TD"
+
+# --- issueNumber and the numeric #N fallback (#832) ---
+# An Issue item with no Atelier ID and no #N title anchor has id "" in the index;
+# `get|body|patch|invalidate #N` reach it through issueNumber, but only when no
+# row carries that id explicitly and only for a purely numeric #N.
+FIX6="$T/fixture-issuenum.json"
+cat > "$FIX6" <<'JSON'
+{ "items": [
+  { "id": "PVTI_A", "atelier ID": "", "title": "Plain issue twelve", "status": "Todo",
+    "content": { "id": "I_A", "type": "Issue", "number": 12, "title": "Plain issue twelve", "body": "Body twelve." } },
+  { "id": "PVTI_B", "atelier ID": "", "title": "Plain issue nine hundred", "status": "Todo",
+    "content": { "id": "I_B", "type": "Issue", "number": 900, "title": "Plain issue nine hundred", "body": "" } },
+  { "id": "PVTI_C", "atelier ID": "#50", "title": "#50 Draft fifty", "status": "Todo",
+    "content": { "id": "DI_C", "type": "DraftIssue", "title": "#50 Draft fifty", "body": "Draft fifty body." } },
+  { "id": "PVTI_D", "atelier ID": "", "title": "Plain issue fifty", "status": "Todo",
+    "content": { "id": "I_D", "type": "Issue", "number": 50, "title": "Plain issue fifty", "body": "Issue fifty body." } },
+  { "id": "PVTI_E", "atelier ID": "", "title": "Draft with no id", "status": "Todo",
+    "content": { "id": "DI_E", "type": "DraftIssue", "title": "Draft with no id", "body": "e" } },
+  { "id": "PVTI_F", "atelier ID": "", "title": "Plain pull request", "status": "Todo",
+    "content": { "id": "PR_F", "type": "PullRequest", "number": 70, "title": "Plain pull request", "body": "f" } }
+] }
+JSON
+P6="$T/proj6"; mkproj "$P6"
+sed -i.bak 's/"projectNumber": 7/"projectNumber": 9/' "$P6/.roadmap.json"
+IDX6="$ATELIER_CONFIG_DIR/cache/project-AcmeOrg-9/index.json"
+ATELIER_PROJECT_CACHE_FIXTURE="$FIX6" bash "$PC" refresh "$P6" >/dev/null 2>&1
+pc6() { bash "$PC" "$1" "${@:2}" "$P6" --no-refresh; }
+
+jq -e '[.items[] | select(.type == "Issue") | .issueNumber] == [12, 900, 50]' "$IDX6" >/dev/null 2>&1 \
+  && pass "issueNumber is content.number for every Issue row" || fail "Issue issueNumbers: $(jq -c '[.items[] | .issueNumber]' "$IDX6")"
+jq -e '[.items[] | select(.type == "DraftIssue") | .issueNumber] == [null, null]' "$IDX6" >/dev/null 2>&1 \
+  && pass "issueNumber is null for DraftIssue rows" || fail "Draft issueNumbers wrong"
+jq -e '[.items[] | select(.type == "PullRequest") | .issueNumber] == [null]' "$IDX6" >/dev/null 2>&1 \
+  && pass "issueNumber is null for PullRequest rows" || fail "PullRequest issueNumber wrong"
+jq -e '[.items[] | select(.type == "Issue") | .id] == ["", "", ""]' "$IDX6" >/dev/null 2>&1 \
+  && pass "the Issue rows stay id-less in the index (the fallback is never persisted)" || fail "Issue ids: $(jq -c '[.items[].id]' "$IDX6")"
+
+pc6 get 12 2>/dev/null | jq -e '.itemId == "PVTI_A" and .id == "#12" and .issueNumber == 12' >/dev/null 2>&1 \
+  && pass "get 12 falls back to issueNumber and returns the row with id #12" || fail "get 12: $(pc6 get 12 2>&1)"
+pc6 get '#900' 2>/dev/null | jq -e '.itemId == "PVTI_B" and .id == "#900"' >/dev/null 2>&1 \
+  && pass "get '#900' falls back to issueNumber" || fail "get #900 failed"
+pc6 get 12a >/dev/null 2>&1; rc=$?
+[ "$rc" -ne 0 ] && pass "get 12a (letter suffix) gets no issueNumber fallback" || fail "get 12a wrongly resolved"
+pc6 get 71 >/dev/null 2>&1; rc=$?
+[ "$rc" -ne 0 ] && pass "get 71 (no row, no Issue #71) fails" || fail "get 71 wrongly resolved"
+pc6 get 70 >/dev/null 2>&1; rc=$?
+[ "$rc" -ne 0 ] && pass "get 70 does not resolve a PullRequest row by number" || fail "PullRequest resolved by number"
+pc6 get 50 2>/dev/null | jq -e '.itemId == "PVTI_C" and .type == "DraftIssue"' >/dev/null 2>&1 \
+  && pass "an explicit #50 id wins over Issue #50 (no fallback when a row has the id)" || fail "explicit id lost: $(pc6 get 50 2>&1)"
+[ "$(pc6 get 50 2>&1 >/dev/null | grep -c 'matches')" = 0 ] && pass "explicit id wins without an ambiguity warning" || fail "unexpected ambiguity warning"
+
+[ "$(pc6 body 12 2>&1)" = "Body twelve." ] && pass "body 12 reads the Issue row's body via issueNumber" || fail "body 12: $(pc6 body 12 2>&1)"
+[ "$(pc6 body 50 2>&1)" = "Draft fifty body." ] && pass "body 50 reads the explicitly-identified row, not Issue #50" || fail "body 50: $(pc6 body 50 2>&1)"
+pc6 body 12a >/dev/null 2>&1; rc=$?
+[ "$rc" -ne 0 ] && pass "body 12a gets no fallback" || fail "body 12a wrongly resolved"
+
+pc6 patch 12 --status Done 2>/dev/null | grep -q 'item #12 patched' \
+  && pass "patch 12 resolves by issueNumber" || fail "patch 12 failed"
+jq -e '(.items[] | select(.itemId == "PVTI_A")) as $r | $r.status == "Done" and $r.id == ""' "$IDX6" >/dev/null 2>&1 \
+  && pass "patch by issue number edits the right row (status Done, id still empty)" || fail "patched row: $(jq -c '.items[0]' "$IDX6")"
+jq -e '[.items[] | select(.itemId != "PVTI_A") | .status] == ["Todo","Todo","Todo","Todo","Todo"]' "$IDX6" >/dev/null 2>&1 \
+  && pass "patch by issue number leaves every other row alone" || fail "other rows changed"
+pc6 patch 12a --status Done >/dev/null 2>&1; rc=$?
+[ "$rc" -ne 0 ] && pass "patch 12a gets no fallback" || fail "patch 12a wrongly resolved"
+pc6 patch 50 --ready ready >/dev/null 2>&1
+jq -e '(.items[] | select(.itemId == "PVTI_C") | .ready) == "ready" and (.items[] | select(.itemId == "PVTI_D") | .ready) == null' "$IDX6" >/dev/null 2>&1 \
+  && pass "patch 50 edits the explicit #50 row, not Issue #50" || fail "patch 50 hit the wrong row"
+
+pc6 invalidate 12 >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && pass "invalidate 12 resolves by issueNumber" || fail "invalidate 12 rc=$rc"
+jq -e '(.items[] | select(.itemId == "PVTI_A") | .stale) == true' "$IDX6" >/dev/null 2>&1 \
+  && pass "invalidate by issue number flags that row stale" || fail "row not flagged stale"
+[ ! -f "$ATELIER_CONFIG_DIR/cache/project-AcmeOrg-9/bodies/PVTI_A.md" ] && pass "invalidate by issue number drops that row's cached body" || fail "body survived invalidate"
+pc6 invalidate 12a >/dev/null 2>&1; rc=$?
+[ "$rc" -ne 0 ] && pass "invalidate 12a gets no fallback" || fail "invalidate 12a wrongly resolved"
+
+n6="$(pc6 next-id 2>&1)"
+[ "$n6" = "#51" ] && pass "next-id ignores issueNumber (#51, not #901)" || fail "next-id: '$n6'"
+d6="$(pc6 duplicates 2>&1)"; rc=$?
+{ [ "$rc" -eq 0 ] && [ "$d6" = "no duplicate ids" ]; } && pass "duplicates ignores issueNumber (explicit #50 vs Issue #50 is no duplicate)" || fail "duplicates rc=$rc: $d6"
 
 rm -rf "$T"
 if [ "$fails" -eq 0 ]; then printf 'project-cache: all pass\n'; exit 0; fi
