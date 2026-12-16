@@ -172,6 +172,10 @@ hbq "octal escape for the backslash" 'printf ~gi\134\nt push origin main\n~ | ba
 hbq "hex escape for the backslash" 'printf ~gi\x5c\nt push origin main\n~ | bash'
 hbq "printf pieces, second piece composed" '{ printf ~gi\\\n~; printf ~t pu%s origin main\n~ sh; } | bash'
 hbq "printf format reused for several arguments" 'printf ~%s\\\n~ gi ~t push origin main~ | bash'
+hbq "backslash-c earlier in the format, then the continuation" 'printf ~x\c\ngi\\\nt push origin main\n~ | bash'
+hbq "backslash-c after a semicolon, same format" 'printf ~x\c;gi\\\nt push origin main\n~ | bash'
+hbq "backslash-c in the format, argument before the continuation" 'printf ~%s\c\ngi\\\nt push origin main\n~ y | bash'
+hbq "backslash-c in the format, plain push after it" 'printf ~x\c\ngit push origin main\n~ | bash'
 hbq "printf pieces into sh" '{ printf ~gi\\\n~; printf ~t push origin main\n~; } | sh'
 hbq "printf into source /dev/stdin" '{ printf ~gi\\\n~; printf ~t push origin main\n~; } | source /dev/stdin'
 cls_end
@@ -184,6 +188,7 @@ haq "continuation builds a harmless word" 'printf ~gi\\\ncheck\n~ | bash'
 haq "continuation joins plain prose" 'printf ~echo done\\\n now\n~ | bash'
 haq "pieces with a task branch" '{ printf ~gi\\\n~; printf ~t push origin task/1-x\n~; } | bash'
 haq "pieces with no stdin shell" '{ printf ~gi\\\n~; printf ~t push origin main\n~; } | cat'
+haq "%b argument stops at backslash-c, push-shaped text after it unseen" 'printf ~%b~ ~x\cgi\\\nt push origin main~ | bash'
 haq "escaped backslash prose into cat" 'printf ~path\\\\\n~ | cat'
 cls_end
 

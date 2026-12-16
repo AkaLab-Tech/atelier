@@ -730,7 +730,7 @@ unm() { # text → UNM, the masked $ / backtick restored (no subshell)
 # text: \\ \n \t \r \a \b \f \v \e, \c (stop), octal (\nnn, \0nnn) and \xHH.
 # Any other backslash sequence, and a lone trailing backslash, is kept unchanged.
 # $2 = fmt reads a format's octal form (\0 takes at most two more digits).
-# Sets DEC, and DEC_STOP=1 when \c cut the output. Text past the 20000-byte bound
+# Sets DEC, and DEC_STOP=1 when \c cut the output (not in fmt mode: a format keeps \c as text, as bash and dash printf do). Text past the 20000-byte bound
 # is not decoded (the callers' own size paths cover it).
 DEC=""; DEC_STOP=0
 # shellcheck disable=SC2059
@@ -754,7 +754,7 @@ esc_decode() { # text [fmt]
       f) out+=$'\f'; s="${s:1}" ;;
       v) out+=$'\v'; s="${s:1}" ;;
       e|E) out+=$'\e'; s="${s:1}" ;;
-      c) DEC_STOP=1; break ;;
+      c) if [ "$mode" = fmt ]; then out+='\c'; s="${s:1}"; else DEC_STOP=1; break; fi ;;
       [0-7])
         run="${s%%[!0-7]*}"; max=3
         [ "$c" = 0 ] && [ "$mode" = b ] && max=4
