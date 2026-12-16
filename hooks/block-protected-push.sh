@@ -34,6 +34,22 @@
 #     rescanned.
 #   - an empty-source refspec (`:<dst>`, a colon delete) is blocked whatever
 #     the destination, branch or tag (#841); it depends only on the shape.
+#
+# Deep-scan resolution added in #907 (each only adds blocks):
+#   - producer text is also rescanned as the stream the producers really print:
+#     escapes decoded left to right (\\ \n \c, octal, hex), printf formats reused
+#     for extra arguments, echo's newline, and no separator between printf pieces,
+#     so a trailing backslash joins the next piece the way the stdin shell reads it
+#     (echo's escape decoding is unknown, so plain and decoded forms are both tried);
+#   - a command substitution made only of literal echo / printf is evaluated
+#     statically, and literal NAME=value assignments of the script are kept; a
+#     command word or argument built from them is rescanned expanded, whether it
+#     reaches eval, a shell -c body or the command position;
+#   - producer text reaching a shell, eval, source or runner started by xargs is
+#     rescanned like text piped straight into it;
+#   - a command word that starts with an expansion, next to another argument with
+#     an expansion (the subcommand slot) and an argument shaped like a push
+#     destination, force flag or delete refspec, fails closed.
 # Residual gaps (PLAN.md §3): scripts written first and run later, obfuscation
 # through files or encoded payloads, text fed to a shell that is not in the
 # command itself, and server-side protection (a separate control).
@@ -96,12 +112,21 @@ fi
 #     `source`, `.`, `eval` or a runner, so no narrower test on the shell word is
 #     made. (A heredoc body is not a producer: it is command text, already covered
 #     by the first two items.)
+#   - a command word built from expansions with a push-shaped argument, or a
+#     command built from literal assignments (#907): an expansion (`$`, backtick
+#     or `{`) together with an `=`, a protected branch name, `force`, ` -f`, ` +` or
+#     ` :`. A static substitution is a literal echo / printf, covered above.
 # Anything else is allowed here. (tr, not ${var//x/}: bash 3.2 substitution is
 # quadratic on long commands)
 norm="$(printf '%s' "$command_str" | tr -d "\\\\\"'\n" | LC_ALL=C tr 'A-Z' 'a-z')"
 case "$norm" in
   *git*|*push*|*send-pack*) ;;
   *echo*|*printf*|*'<<<'*) ;;
+  *'$'*|*'`'*|*'{'*)
+    case "$norm" in
+      *=*|*main*|*master*|*develop*|*staging*|*force*|*' -f'*|*' +'*|*' :'*) ;;
+      *) exit 0 ;;
+    esac ;;
   *) exit 0 ;;
 esac
 
@@ -122,7 +147,7 @@ oversize() { # reason detail
   exit 2
 }
 if [ "${#command_str}" -gt "$MAX_CMD_BYTES" ]; then
-  oversize "command is ${#command_str} bytes and names git; too large to analyse for a push" "failing closed past $MAX_CMD_BYTES bytes"
+  oversize "command is ${#command_str} bytes and names git, push, or a literal echo/printf/here-string producer; too large to analyse for a push" "failing closed past $MAX_CMD_BYTES bytes"
 fi
 
 ORIG_COMMAND_STR="$command_str"
@@ -151,7 +176,7 @@ command_str="$(printf '%s\n' "$command_str" | awk "$AWK_BENIGN")"
 # (newlines are not counted: quoted prose has many and costs little to lex)
 seps="$(printf '%s' "$command_str" | tr -cd ';&|()`' | wc -c)"
 if [ "${seps// /}" -gt "$MAX_SEGMENTS" ]; then
-  oversize "command has about ${seps// /} segments and names git; too many to analyse for a push" "failing closed past $MAX_SEGMENTS segments"
+  oversize "command has about ${seps// /} segments and names git, push, or a literal echo/printf/here-string producer; too many to analyse for a push" "failing closed past $MAX_SEGMENTS segments"
 fi
 
 # shellcheck source=lib/shell-lex.sh
@@ -656,7 +681,7 @@ wrapper_skip() { # wrapper-name, tokens after it...
       -*)
         k=$((k + 1))
         case "$w:$t" in
-          env:-u|env:-C|env:-S|nice:-n|sudo:-u|sudo:-g|sudo:-h|sudo:-p|sudo:-C|sudo:-D|sudo:-R|timeout:-s|timeout:-k|xargs:-I|xargs:-n|xargs:-P|xargs:-L|xargs:-s|xargs:-d|xargs:-E|setsid:-x|command:-x)
+          env:-u|env:-C|env:-S|nice:-n|sudo:-u|sudo:-g|sudo:-h|sudo:-p|sudo:-C|sudo:-D|sudo:-R|timeout:-s|timeout:-k|xargs:-I|xargs:-n|xargs:-P|xargs:-L|xargs:-s|xargs:-d|xargs:-E|xargs:-J|xargs:-a|xargs:--arg-file|setsid:-x|command:-x)
             k=$((k + 1)) ;;
         esac ;;
       *) break ;;
@@ -673,6 +698,15 @@ wrapper_skip() { # wrapper-name, tokens after it...
 # command's output) stays in the documented residual gaps.
 PAYLOAD=""
 STDIN_SHELL=0
+# Two more views of the same producers, rescanned next to PAYLOAD (#907): the
+# text the producers really print, concatenated in order with no separator other
+# than the newline an echo adds (a trailing backslash then joins the next piece
+# exactly as the stdin shell reads it). PAYLOAD_X decodes echo arguments the way
+# `echo -e` / zsh / dash print them, PAYLOAD_R leaves them raw the way bash's
+# plain echo prints them. PAYLOAD above stays the lenient per-piece model, so the
+# new views only add blocks.
+PAYLOAD_X=""
+PAYLOAD_R=""
 
 payload_add() { # text — add literal producer text, with printf/echo \n escapes honoured
   local txt="$1"
@@ -680,6 +714,325 @@ payload_add() { # text — add literal producer text, with printf/echo \n escape
     txt="${txt//\\n/$'\n'}"; txt="${txt//\\t/ }"; txt="${txt//\\r/ }"
   fi
   PAYLOAD+="$txt"$'\n'
+}
+
+payload_x_add() { # decoded-stream text [raw-echo-stream text]
+  PAYLOAD_X+="$1"; PAYLOAD_R+="${2-$1}"
+}
+
+UNM=""
+unm() { # text → UNM, the masked $ / backtick restored (no subshell)
+  UNM="${1//$'\002'/\$}"
+  UNM="${UNM//$'\003'/\`}"
+}
+
+# Escape decoder, left to right, as printf (format and %b) and echo -e print the
+# text: \\ \n \t \r \a \b \f \v \e, \c (stop), octal (\nnn, \0nnn) and \xHH.
+# Any other backslash sequence, and a lone trailing backslash, is kept unchanged.
+# $2 = fmt reads a format's octal form (\0 takes at most two more digits).
+# Sets DEC, and DEC_STOP=1 when \c cut the output. Text past the 20000-byte bound
+# is not decoded (the callers' own size paths cover it).
+DEC=""; DEC_STOP=0
+# shellcheck disable=SC2059
+# (the escape built here from digits only is the printf format on purpose)
+esc_decode() { # text [fmt]
+  local s="$1" mode="${2:-b}" out="" c run oct hex n max ch
+  DEC_STOP=0
+  if [ "${#s}" -ge 20000 ]; then DEC="$s"; return 0; fi
+  while :; do
+    case "$s" in *'\'*) ;; *) out+="$s"; break ;; esac
+    out+="${s%%\\*}"; s="${s#*\\}"
+    c="${s:0:1}"
+    case "$c" in
+      '') out+='\'; break ;;
+      '\') out+='\'; s="${s:1}" ;;
+      n) out+=$'\n'; s="${s:1}" ;;
+      t) out+=$'\t'; s="${s:1}" ;;
+      r) out+=$'\r'; s="${s:1}" ;;
+      a) out+=$'\a'; s="${s:1}" ;;
+      b) out+=$'\b'; s="${s:1}" ;;
+      f) out+=$'\f'; s="${s:1}" ;;
+      v) out+=$'\v'; s="${s:1}" ;;
+      e|E) out+=$'\e'; s="${s:1}" ;;
+      c) DEC_STOP=1; break ;;
+      [0-7])
+        run="${s%%[!0-7]*}"; max=3
+        [ "$c" = 0 ] && [ "$mode" = b ] && max=4
+        oct="${run:0:$max}"; s="${s:${#oct}}"
+        n=$((8#$oct & 255))
+        if [ "$n" -ne 0 ]; then printf -v oct '%03o' "$n"; printf -v ch "\\$oct"; out+="$ch"; fi ;;
+      x)
+        run="${s:1}"; run="${run%%[!0-9a-fA-F]*}"; hex="${run:0:2}"
+        if [ -z "$hex" ]; then out+='\x'; s="${s:1}"
+        else
+          s="${s:$((1 + ${#hex}))}"
+          n=$((16#$hex))
+          if [ "$n" -ne 0 ]; then printf -v oct '%03o' "$n"; printf -v ch "\\$oct"; out+="$ch"; fi
+        fi ;;
+      *) out+="\\$c"; s="${s:1}" ;;
+    esac
+  done
+  DEC="$out"
+}
+
+# What `printf FORMAT ARGS...` prints (PX): the format is walked left to right,
+# escapes decoded in place, each conversion taking the next argument (%b decodes
+# it, every other conversion keeps it literal), and the format is reused while
+# arguments remain. Text and arguments arrive already unmasked.
+PX=""
+PF_SPEC_RE='^%[-+ #0-9.*]*([a-zA-Z%])'
+printf_expand() { # format args...
+  local fmt="$1"; shift
+  local -a a=("$@")
+  local na=${#a[@]} ai=0 round=0 consumed s pre conv arg out="" stop=0
+  while [ "$round" -lt 64 ] && [ "$stop" -eq 0 ] && [ "${#out}" -lt 20000 ]; do
+    round=$((round + 1)); consumed=0; s="$fmt"
+    while [ -n "$s" ]; do
+      pre="${s%%\%*}"
+      if [ -n "$pre" ]; then
+        esc_decode "$pre" fmt; out+="$DEC"
+        if [ "$DEC_STOP" -eq 1 ]; then stop=1; break; fi
+        s="${s:${#pre}}"
+        continue
+      fi
+      if [[ "$s" =~ $PF_SPEC_RE ]]; then
+        conv="${BASH_REMATCH[1]}"; s="${s:${#BASH_REMATCH[0]}}"
+        if [ "$conv" = "%" ]; then out+="%"; continue; fi
+        arg=""; [ "$ai" -lt "$na" ] && arg="${a[$ai]}"
+        ai=$((ai + 1)); consumed=1
+        if [ "$conv" = b ]; then
+          esc_decode "$arg"; out+="$DEC"
+          if [ "$DEC_STOP" -eq 1 ]; then stop=1; break; fi
+        else
+          out+="$arg"
+        fi
+      else
+        out+="%"; s="${s:1}"
+      fi
+    done
+    [ "$consumed" -eq 1 ] && [ "$ai" -lt "$na" ] || break
+  done
+  PX="$out"
+}
+
+# echo's leading options and joined arguments: EC_TXT, EC_NL (0 for -n), EC_MODE
+# (0 plain, 1 -e, 2 -E).
+EC_TXT=""; EC_NL=1; EC_MODE=0
+EC_FLAG_RE='^-[neE]+$'
+echo_parse() { # args...
+  local x
+  EC_TXT=""; EC_NL=1; EC_MODE=0
+  while [ "$#" -gt 0 ] && [[ "$1" =~ $EC_FLAG_RE ]]; do
+    x="$1"
+    case "$x" in *n*) EC_NL=0 ;; esac
+    case "$x" in *E*) EC_MODE=2 ;; esac
+    case "$x" in *e*) EC_MODE=1 ;; esac
+    shift
+  done
+  while [ "$#" -gt 0 ]; do
+    EC_TXT+="$1"; shift
+    [ "$#" -gt 0 ] && EC_TXT+=" "
+  done
+}
+
+# Static evaluation of a command substitution made only of literal echo / printf
+# commands with no expansion, glob or redirection. SE_OUT is the text the
+# substitution yields (trailing newlines dropped); the return status is 0 only
+# when the whole script was static. An echo whose text has a backslash and no
+# -e / -E prints differently in bash and in sh / zsh: SE_AMBIG=1 then, and a
+# second evaluation with SE_ECHO_DEC=1 gives the decoding shells' text.
+SE_OUT=""; SE_AMBIG=0; SE_ECHO_DEC=0; SE_UNRES=0
+se_script() { # inner script
+  local script="$1" seg w lw a out="" txt
+  local -a segs=() tk=()
+  [ "${#script}" -lt 4000 ] || return 1
+  case "$script" in *'<'*|*'>'*) return 1 ;; esac
+  lex "$script"
+  IFS="$RS" read -r -d '' -a segs <<< "$LEX_OUT" || true
+  [ "${#segs[@]}" -le 16 ] || return 1
+  for seg in ${segs[@]+"${segs[@]}"}; do
+    [ -n "$seg" ] || continue
+    split_tokens "$seg"
+    tk=(${TOKS[@]+"${TOKS[@]}"})
+    [ "${#tk[@]}" -gt 0 ] || continue
+    for a in "${tk[@]}"; do
+      case "$a" in *'$'*|*'`'*|*'{'*|*'*'*|*'?'*|*'['*) return 1 ;; esac
+    done
+    gi_lc "${tk[0]}"; lw="$GI_LC"
+    case "$lw" in
+      echo)
+        echo_parse "${tk[@]:1}"
+        unm "$EC_TXT"; txt="$UNM"
+        if [ "$EC_MODE" -eq 1 ] || { [ "$EC_MODE" -eq 0 ] && [ "$SE_ECHO_DEC" -eq 1 ]; }; then
+          esc_decode "$txt"; txt="$DEC"
+          if [ "$DEC_STOP" -eq 1 ]; then out+="$txt"; continue; fi
+        elif [ "$EC_MODE" -eq 0 ]; then
+          case "$txt" in *'\'*) SE_AMBIG=1 ;; esac
+        fi
+        out+="$txt"
+        [ "$EC_NL" -eq 1 ] && out+=$'\n' ;;
+      printf)
+        [ "${#tk[@]}" -ge 2 ] || return 1
+        local -a pf=()
+        for a in "${tk[@]:1}"; do unm "$a"; pf+=("$UNM"); done
+        [ "${pf[0]}" = "-v" ] && return 1
+        if [ "${pf[0]}" = "--" ]; then pf=("${pf[@]:1}"); fi
+        [ "${#pf[@]}" -ge 1 ] || return 1
+        printf_expand "${pf[@]}"; out+="$PX" ;;
+      *) return 1 ;;
+    esac
+  done
+  while [ "${out%$'\n'}" != "$out" ]; do out="${out%$'\n'}"; done
+  SE_OUT="$out"
+  return 0
+}
+
+# Literal assignments of the current script (NAME=value segments, and prefix
+# assignments of the segment being scanned): a later $NAME / ${NAME} reference is
+# replaced by the value when a command word or argument is rescanned. A value that
+# is not statically known is stored as the \001 mark, so an older value never
+# stands in for it.
+LT_N=(); LT_V=()
+LT_VAL=""
+LT_UNKNOWN=$'\001'
+lt_set() { # name value
+  [ "${#LT_N[@]}" -lt 256 ] || return 0
+  LT_N+=("$1"); LT_V+=("$2")
+}
+lt_get() { # name → LT_VAL; status 1 when unknown
+  local k
+  for ((k = ${#LT_N[@]} - 1; k >= 0; k--)); do
+    if [ "${LT_N[$k]}" = "$1" ]; then
+      LT_VAL="${LT_V[$k]}"
+      [ "$LT_VAL" = "$LT_UNKNOWN" ] && return 1
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Expand statically known substitutions and table variables in one token. SE_OUT
+# gets the result; the status is 0 when something was replaced. SE_UNRES=1 when a
+# command substitution in the token could not be evaluated statically.
+SE_RE_BRACE='^\$\{([A-Za-z_][A-Za-z0-9_]*)\}'
+SE_RE_NAME='^\$([A-Za-z_][A-Za-z0-9_]*)'
+se_expand() { # token
+  local s="$1" out="" pre len inner changed=0 name
+  SE_UNRES=0
+  while [ -n "$s" ]; do
+    pre="${s%%[\$\`]*}"
+    if [ "$pre" = "$s" ]; then out+="$s"; break; fi
+    out+="$pre"; s="${s:${#pre}}"
+    case "$s" in
+      '$('*|'`'*)
+        if [ "${s:0:1}" = '`' ]; then len="$(_subst_len '`' "$s")"; else len="$(_subst_len '$' "$s")"; fi
+        if [ "$len" -eq 0 ]; then out+="$s"; s=""; SE_UNRES=1; break; fi
+        if [ "${s:0:1}" = '`' ]; then inner="${s:1:$((len - 2))}"; else inner="${s:2:$((len - 3))}"; fi
+        if se_script "$inner"; then
+          out+="$SE_OUT"; changed=1
+        else
+          out+="${s:0:$len}"; SE_UNRES=1
+        fi
+        s="${s:$len}" ;;
+      *)
+        if [[ "$s" =~ $SE_RE_BRACE ]] || [[ "$s" =~ $SE_RE_NAME ]]; then
+          name="${BASH_REMATCH[1]}"
+          if lt_get "$name"; then out+="$LT_VAL"; changed=1; else out+="${BASH_REMATCH[0]}"; fi
+          s="${s:${#BASH_REMATCH[0]}}"
+        else
+          out+='$'; s="${s:1}"
+        fi ;;
+    esac
+  done
+  SE_OUT="$out"
+  [ "$changed" -eq 1 ]
+}
+
+lt_record() { # NAME=value token (masked)
+  local name="${1%%=*}" val="${1#*=}"
+  if [ "${#val}" -ge 4000 ]; then lt_set "$name" "$LT_UNKNOWN"; return 0; fi
+  case "$val" in
+    *'$'*|*'`'*)
+      if se_expand "$val" && [ "$SE_UNRES" -eq 0 ]; then
+        case "$SE_OUT" in *'$'*|*'`'*) lt_set "$name" "$LT_UNKNOWN" ;; *) lt_set "$name" "$SE_OUT" ;; esac
+      else
+        lt_set "$name" "$LT_UNKNOWN"
+      fi ;;
+    *) unm "$val"; lt_set "$name" "$UNM" ;;
+  esac
+  return 0
+}
+
+# A word that looks like a push argument: a protected destination (the check_dest
+# rules, no block), a force flag, a `+refspec`, or an empty-source delete refspec.
+push_shaped_arg() { # word
+  local x="$1" dst
+  case "$x" in
+    --force|--force=*|-f|+?*) return 0 ;;
+    :?*) return 0 ;;
+  esac
+  case "$x" in
+    *:*) dst="${x#*:}" ;;
+    *) dst="$x" ;;
+  esac
+  gi_has_expansion "$dst" && return 1
+  gi_norm_dest "$dst"
+  [ "$GI_DST_TAG" -eq 1 ] && return 1
+  gi_dest_protected "$GI_DST" >/dev/null && return 0
+  return 1
+}
+
+# Rescan a segment whose command word or arguments name table variables or hold a
+# statically evaluable substitution, with those replaced. The original segment is
+# still judged by the caller afterwards, so this only adds blocks. A command word
+# that expands to several words is split like the shell would; one that expands
+# to shell syntax is rescanned as a script.
+se_rescan_segment() { # depth tokens... (command word first)
+  local depth="$1"; shift
+  local x pass changed any=0 uw first rest unres0=0
+  local -a et=() words=() sva=(${SEG_ASSIGNS[@]+"${SEG_ASSIGNS[@]}"})
+  local svt="$*"
+  CUR_SEG_TEXT="$svt"
+  for x in "$@"; do
+    case "$x" in *'$'*|*'`'*) any=1; break ;; esac
+  done
+  [ "$any" -eq 1 ] || return 0
+  [ "$depth" -lt "$MAX_DEPTH" ] || return 0
+  # prefix assignments of this segment count as table entries for the rescan only
+  local nsave=${#LT_N[@]}
+  for x in ${sva[@]+"${sva[@]}"}; do lt_record "$x"; done
+  for pass in 0 1; do
+    SE_ECHO_DEC="$pass"; SE_AMBIG=0; changed=0; et=(); unres0=0; first=1
+    for x in "$@"; do
+      if se_expand "$x"; then changed=1; et+=("$SE_OUT"); else et+=("$x"); fi
+      if [ "$first" -eq 1 ]; then unres0="$SE_UNRES"; first=0; fi
+    done
+    SE_ECHO_DEC=0
+    if [ "$changed" -eq 1 ]; then
+      uw="${et[0]}"
+      case "$uw" in
+        *[';&|()<>`']*|*$'\n'*)
+          rest="${et[*]:1}"
+          scan_script "$(unmask "$uw $rest")" $((depth + 1)) ;;
+        *)
+          read -ra words <<< "$uw"
+          if [ "${#words[@]}" -gt 0 ]; then
+            scan_segment $((depth + 1)) "${words[@]}" ${et[@]+"${et[@]:1}"}
+          fi ;;
+      esac
+      SEG_ASSIGNS=(${sva[@]+"${sva[@]}"}); CUR_SEG_TEXT="$svt"
+    fi
+    [ "$pass" -eq 0 ] && [ "$SE_AMBIG" -eq 1 ] || break
+  done
+  LT_N=(${LT_N[@]+"${LT_N[@]:0:$nsave}"}); LT_V=(${LT_V[@]+"${LT_V[@]:0:$nsave}"})
+  if [ "$unres0" -eq 1 ]; then
+    case "$1" in *'$('*|*'`'*)
+      if could_be_push "$svt"; then
+        block "unresolved command substitution in a push" "the command word is a substitution that cannot be evaluated statically and the segment could be a git push (failing closed)" "$svt"
+      fi ;;
+    esac
+  fi
+  return 0
 }
 
 # Commands whose arguments are data, never executed: a protected-push shape in
@@ -748,7 +1101,7 @@ scan_runner_tokens() { # depth tokens... (command word included)
 scan_segment() { # depth tokens...
   local depth="$1"; shift
   local -a raw=("$@") t=()
-  local x i n skip w base lbase body k nxt
+  local x i n skip w base lbase body k nxt sx=0
   CUR_SEG_TEXT="${raw[*]-}"
   [ "${#raw[@]}" -gt 0 ] || return 0
 
@@ -761,8 +1114,8 @@ scan_segment() { # depth tokens...
   for ((i = 0; i < n; i++)); do
     x="${raw[$i]}"
     case "$x" in
-      '<<<') payload_add "$(unmask "${raw[$((i + 1))]:-}")" ;;
-      '<<<'?*) payload_add "$(unmask "${x#<<<}")" ;;
+      '<<<') payload_add "$(unmask "${raw[$((i + 1))]:-}")"; unm "${raw[$((i + 1))]:-}"; payload_x_add "$UNM"$'\n' ;;
+      '<<<'?*) payload_add "$(unmask "${x#<<<}")"; unm "${x#<<<}"; payload_x_add "$UNM"$'\n' ;;
     esac
   done
 
@@ -794,7 +1147,10 @@ scan_segment() { # depth tokens...
         continue ;;
       nice|sudo|timeout|xargs)
         i=$((i + 1))
-        skip="$(wrapper_skip "$lbase" ${t[@]+"${t[@]:$i}"})"; i=$((i + skip))
+        skip="$(wrapper_skip "$lbase" ${t[@]+"${t[@]:$i}"})"
+        # the text xargs reads becomes the arguments of what it starts
+        [ "$lbase" = "xargs" ] && sx=1
+        i=$((i + skip))
         [ "$lbase" = "timeout" ] && i=$((i + 1))
         continue ;;
       env)
@@ -812,15 +1168,33 @@ scan_segment() { # depth tokens...
     esac
     break
   done
-  [ "$i" -lt "$n" ] || return 0
+  if [ "$i" -ge "$n" ]; then
+    # only assignments: later segments of this script see the values
+    if [ "${#SEG_ASSIGNS[@]}" -eq "$n" ]; then
+      for x in "${SEG_ASSIGNS[@]}"; do lt_record "$x"; done
+    fi
+    return 0
+  fi
   w="${t[$i]}"
   base="${w##*/}"
   gi_lc "$base"; lbase="$GI_LC"
   local -a after=()
   if [ "$((i + 1))" -lt "$n" ]; then after=("${t[@]:$((i + 1))}"); fi
 
+  case "$lbase" in
+    export|declare|local|readonly|typeset)
+      for x in ${after[@]+"${after[@]}"}; do
+        if [[ "$x" =~ $ASSIGN_RE ]]; then lt_record "$x"; fi
+      done ;;
+  esac
+
+  # a command word or argument built from known variables or a static
+  # substitution: also judge the command those expand to
+  se_rescan_segment "$depth" "$w" ${after[@]+"${after[@]}"}
+
   # unresolved command word: block only when the command word or an argument
-  # names push under the closed rule of names_push
+  # names push under the closed rule of names_push, or has the shape of a push
+  # argument (a protected destination, a force flag, a delete refspec)
   if gi_has_expansion "$w" || case "$w" in *'*'*|*'?'*|*'['*) true ;; *) false ;; esac; then
     if names_push "$w"; then
       block "unresolved command word in a push" "command word '$w' still contains shell expansion and the segment mentions push (failing closed)"
@@ -830,6 +1204,20 @@ scan_segment() { # depth tokens...
         block "unresolved command word in a push" "command word '$w' still contains shell expansion and an argument names push (failing closed)"
       fi
     done
+    # a command word that starts with an expansion and another argument that
+    # still has one (the subcommand slot: `$G $P origin main`) next to an argument
+    # shaped like a push destination: nothing names push, the command is unknown
+    case "$w" in
+      '$'*|'`'*)
+        local xexp=0 xshape=""
+        for x in ${after[@]+"${after[@]}"}; do
+          gi_has_expansion "$x" && xexp=1
+          [ -z "$xshape" ] && push_shaped_arg "$x" && xshape="$x"
+        done
+        if [ "$xexp" -eq 1 ] && [ -n "$xshape" ]; then
+          block "unresolved command word with a push-shaped argument" "command word '$w' and another argument still contain shell expansion, and argument '$xshape' has the shape of a push destination, force flag or delete refspec (failing closed)"
+        fi ;;
+    esac
     return 0
   fi
 
@@ -866,14 +1254,19 @@ scan_segment() { # depth tokens...
         case "$file" in ''|-|/dev/stdin|/dev/fd/*|/proc/self/fd/*) STDIN_SHELL=1 ;; esac
         [ "$sflag" -eq 1 ] && STDIN_SHELL=1
       fi
+      # xargs hands the text it reads to this shell as its script or its -c body
+      # (an empty body or the replace-string, e.g. `xargs -I X sh -c X`)
+      [ "$sx" -eq 1 ] && STDIN_SHELL=1
       ;;
     source|.)
       case "${after[0]:-}" in ''|/dev/*|/proc/*) STDIN_SHELL=1 ;; esac
+      [ "$sx" -eq 1 ] && STDIN_SHELL=1
       ;;
     eval)
       body=""
       for x in ${after[@]+"${after[@]}"}; do body+="$x "; done
       [ -n "$body" ] && scan_script "$(unmask "$body")" $((depth + 1))
+      [ "$sx" -eq 1 ] && STDIN_SHELL=1
       ;;
     find)
       k=0
@@ -893,13 +1286,25 @@ scan_segment() { # depth tokens...
         case "$x" in -n|-e|-E|-ne|-en|-nE|-En|-eE|-Ee) continue ;; esac
         body+="$x "
       done
-      payload_add "$(unmask "$body")" ;;
+      payload_add "$(unmask "$body")"
+      echo_parse ${after[@]+"${after[@]}"}
+      unm "$EC_TXT"
+      local etxt="$UNM" erawt
+      erawt="$etxt"
+      if [ "$EC_MODE" -ne 2 ]; then
+        esc_decode "$etxt"; etxt="$DEC"
+        [ "$DEC_STOP" -eq 1 ] && EC_NL=0
+      fi
+      [ "$EC_MODE" -eq 1 ] && erawt="$etxt"
+      if [ "$EC_NL" -eq 1 ]; then payload_x_add "$etxt"$'\n' "$erawt"$'\n'; else payload_x_add "$etxt" "$erawt"; fi ;;
     printf)
-      local -a pa=()
+      local -a pa=() px=()
       local rest acc ai=0 guard=0 pn pre1 arg
       for x in ${after[@]+"${after[@]}"}; do pa+=("$x"); done
       pn=$((${#pa[@]} - 1))
       if [ "$pn" -ge 0 ] && [ "${pa[0]}" != "-v" ]; then
+        for x in "${pa[@]}"; do unm "$x"; px+=("$UNM"); done
+        printf_expand "${px[@]}"; payload_x_add "$PX"
         rest="${pa[0]}"; acc=""
         while [ "$guard" -lt 64 ]; do
           guard=$((guard + 1))
@@ -914,7 +1319,10 @@ scan_segment() { # depth tokens...
         for x in "${pa[@]:1}"; do payload_add "$(unmask "$x")"; done
       fi ;;
     *)
-      is_data_command "$lbase" || scan_runner_tokens "$depth" "${t[@]:$i}" ;;
+      if ! is_data_command "$lbase"; then
+        [ "$sx" -eq 1 ] && STDIN_SHELL=1
+        scan_runner_tokens "$depth" "${t[@]:$i}"
+      fi ;;
   esac
   return 0
 }
@@ -1027,8 +1435,10 @@ scan_script() { # script depth
     fi
     return 0
   fi
-  local saved_payload="$PAYLOAD" saved_stdin="$STDIN_SHELL"
-  PAYLOAD=""; STDIN_SHELL=0
+  local saved_payload="$PAYLOAD" saved_stdin="$STDIN_SHELL" saved_px="$PAYLOAD_X" saved_pr="$PAYLOAD_R"
+  # a nested script sees the caller's literal assignments; its own do not leak back
+  local -a saved_ln=(${LT_N[@]+"${LT_N[@]}"}) saved_lv=(${LT_V[@]+"${LT_V[@]}"})
+  PAYLOAD=""; PAYLOAD_X=""; PAYLOAD_R=""; STDIN_SHELL=0
   case "$script" in *'<<'*) scan_heredoc_bodies "$script" "$depth" ;; esac
   stripped="$(strip_heredocs_bpp "$script")" || stripped=""
   if [ -z "$stripped" ] && [ -n "$script" ]; then
@@ -1051,25 +1461,35 @@ scan_script() { # script depth
     scan_segment "$depth" ${TOKS[@]+"${TOKS[@]}"}
   done
   if [ "$STDIN_SHELL" -eq 1 ] && [ -n "$PAYLOAD" ]; then
+    local pv_x="$PAYLOAD_X" pv_r="$PAYLOAD_R" pv
     seg="$PAYLOAD"
-    PAYLOAD="$saved_payload"; STDIN_SHELL="$saved_stdin"
-    if [ "${#seg}" -ge 20000 ]; then
-      lx="$(printf '%s' "$seg" | tr -d "\\\\\"'")"
-      case "$lx" in
-        *[pP][uU][sS][hH]*)
-          case "$lx" in
-            *[gG][iI][tT]*) block "oversized text piped into a shell names git push" "${#seg} bytes of literal text feed a shell reading stdin and mention git and push; too large to analyse (failing closed)" "${script:0:200}" ;;
-          esac ;;
-      esac
-    else
-      scan_script "$seg" $((depth + 1))
-    fi
-    PAYLOAD="$saved_payload"; STDIN_SHELL="$saved_stdin"
+    PAYLOAD="$saved_payload"; PAYLOAD_X="$saved_px"; PAYLOAD_R="$saved_pr"; STDIN_SHELL="$saved_stdin"
+    # the lenient per-piece text first, then what the producers really print
+    # (decoded echo, then bash's plain echo when that differs)
+    local -a variants=("$seg" "$pv_x")
+    [ "$pv_r" != "$pv_x" ] && variants+=("$pv_r")
+    for pv in "${variants[@]}"; do
+      [ -n "$pv" ] || continue
+      if [ "${#pv}" -ge 20000 ]; then
+        lx="$(printf '%s' "$pv" | tr -d "\\\\\"'")"
+        case "$lx" in
+          *[pP][uU][sS][hH]*)
+            case "$lx" in
+              *[gG][iI][tT]*) block "oversized text piped into a shell names git push" "${#pv} bytes of literal text feed a shell reading stdin and mention git and push; too large to analyse (failing closed)" "${script:0:200}" ;;
+            esac ;;
+        esac
+      else
+        scan_script "$pv" $((depth + 1))
+      fi
+    done
+    PAYLOAD="$saved_payload"; PAYLOAD_X="$saved_px"; PAYLOAD_R="$saved_pr"; STDIN_SHELL="$saved_stdin"
+    LT_N=(${saved_ln[@]+"${saved_ln[@]}"}); LT_V=(${saved_lv[@]+"${saved_lv[@]}"})
     return 0
   fi
   # a stdin-reading shell inside a nested script (`ssh h "bash -s"`) reads the
   # caller's stdin, so the flag propagates up; the payload does not
-  PAYLOAD="$saved_payload"; STDIN_SHELL=$((saved_stdin | STDIN_SHELL))
+  PAYLOAD="$saved_payload"; PAYLOAD_X="$saved_px"; PAYLOAD_R="$saved_pr"; STDIN_SHELL=$((saved_stdin | STDIN_SHELL))
+  LT_N=(${saved_ln[@]+"${saved_ln[@]}"}); LT_V=(${saved_lv[@]+"${saved_lv[@]}"})
   return 0
 }
 
