@@ -116,15 +116,18 @@ fi
 #     command built from literal assignments (#907): an expansion (`$`, backtick
 #     or `{`) together with an `=`, a protected branch name, `force`, ` -f`, ` +` or
 #     ` :`. A static substitution is a literal echo / printf, covered above.
+# The oversize messages below report the arm that forwarded the command
+# (FORWARD_REASON), so a new arm has to set its own phrase.
 # Anything else is allowed here. (tr, not ${var//x/}: bash 3.2 substitution is
 # quadratic on long commands)
 norm="$(printf '%s' "$command_str" | tr -d "\\\\\"'\n" | LC_ALL=C tr 'A-Z' 'a-z')"
 case "$norm" in
-  *git*|*push*|*send-pack*) ;;
-  *echo*|*printf*|*'<<<'*) ;;
+  *git*|*push*|*send-pack*) FORWARD_REASON="names git, push or send-pack" ;;
+  *echo*|*printf*|*'<<<'*) FORWARD_REASON="contains a literal echo/printf/here-string producer" ;;
   *'$'*|*'`'*|*'{'*)
     case "$norm" in
-      *=*|*main*|*master*|*develop*|*staging*|*force*|*' -f'*|*' +'*|*' :'*) ;;
+      *=*|*main*|*master*|*develop*|*staging*|*force*|*' -f'*|*' +'*|*' :'*)
+        FORWARD_REASON="builds a command from an expansion next to an assignment or a push-shaped argument" ;;
       *) exit 0 ;;
     esac ;;
   *) exit 0 ;;
@@ -147,7 +150,7 @@ oversize() { # reason detail
   exit 2
 }
 if [ "${#command_str}" -gt "$MAX_CMD_BYTES" ]; then
-  oversize "command is ${#command_str} bytes and names git, push, or a literal echo/printf/here-string producer; too large to analyse for a push" "failing closed past $MAX_CMD_BYTES bytes"
+  oversize "command is ${#command_str} bytes and $FORWARD_REASON; too large to analyse for a push" "failing closed past $MAX_CMD_BYTES bytes"
 fi
 
 ORIG_COMMAND_STR="$command_str"
@@ -176,7 +179,7 @@ command_str="$(printf '%s\n' "$command_str" | awk "$AWK_BENIGN")"
 # (newlines are not counted: quoted prose has many and costs little to lex)
 seps="$(printf '%s' "$command_str" | tr -cd ';&|()`' | wc -c)"
 if [ "${seps// /}" -gt "$MAX_SEGMENTS" ]; then
-  oversize "command has about ${seps// /} segments and names git, push, or a literal echo/printf/here-string producer; too many to analyse for a push" "failing closed past $MAX_SEGMENTS segments"
+  oversize "command has about ${seps// /} segments and $FORWARD_REASON; too many to analyse for a push" "failing closed past $MAX_SEGMENTS segments"
 fi
 
 # shellcheck source=lib/shell-lex.sh
