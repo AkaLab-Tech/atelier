@@ -34,6 +34,7 @@ case "$1 $2" in
       *) exit 1 ;;
     esac ;;
   "pr view") [ -f "$FIX/prfail" ] && exit 1; cat "$FIX/pr.json" ;;
+  "api --paginate") [ -f "$FIX/filesfail" ] && exit 1; jq -r '.files[]?.path' "$FIX/pr.json" ;;
   api\ repos/*/collaborators/*/permission) cat "$FIX/perm.alice" ;;
   api\ repos/*/pulls/*) [ -f "$FIX/pkgfail" ] && exit 1; printf 'basesha\theadsha\n' ;;
   api\ repos/*/compare/*) echo mbsha ;;

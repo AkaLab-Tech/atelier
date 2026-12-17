@@ -111,8 +111,10 @@ Note: when the skill is invoked via `task-orchestrator`, pending CI has already 
 ### 4. No forbidden files in the diff
 
 ```bash
-gh pr view <NN> --json files --jq '.files[].path'
+gh api --paginate "repos/<owner>/<repo>/pulls/<NN>/files?per_page=100" --jq '.[].filename'
 ```
+
+`gh pr view --json files` caps at 100 entries, hence the paginated REST read. Cross-check the line count against `gh pr view <NN> --json changedFiles --jq .changedFiles`; on any mismatch (including the 3000-file REST cap) hold the PR.
 
 Reject if any path matches:
 - `^package\.json$`, `^pnpm-lock\.yaml$`, `^package-lock\.json$`, `^yarn\.lock$` (root-level lockfiles and manifest)

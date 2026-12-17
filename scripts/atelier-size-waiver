@@ -229,16 +229,17 @@ STATIC_FORBIDDEN_JQ='select(
 # Sets pp_head, pp_base, pp_files (newline list) from one PR read; exit 2 on any problem.
 pp_read_pr() {
   local j changed n
-  j="$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName,files,changedFiles 2>/dev/null)" \
+  j="$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName,changedFiles 2>/dev/null)" \
     || fail "cannot read PR $repo#$pr"
   pp_head="$(printf '%s' "$j" | jq -r '.headRefOid // ""')" || fail "cannot parse PR JSON"
   pp_base="$(printf '%s' "$j" | jq -r '.baseRefName // ""')" || fail "cannot parse PR JSON"
   [ -n "$pp_head" ] || fail "PR has no head sha"
   [ -n "$pp_base" ] || fail "PR has no base ref"
-  pp_files="$(printf '%s' "$j" | jq -r '.files[]?.path')" || fail "cannot parse PR files"
+  pp_files="$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" --jq '.[].filename' 2>/dev/null)" \
+    || fail "cannot read files of PR $repo#$pr"
   changed="$(printf '%s' "$j" | jq -r '.changedFiles // ""')" || fail "cannot parse PR JSON"
   if [ -n "$changed" ]; then
-    n="$(printf '%s' "$j" | jq -r '.files | length')" || fail "cannot parse PR files"
+    n="$(printf '%s\n' "$pp_files" | grep -c . || true)"
     [ "$n" = "$changed" ] || fail "PR file list incomplete ($n of $changed)"
   fi
 }

@@ -7,10 +7,12 @@
 #   (#380) exempt generated/ and __generated__/ at any depth, root included
 #   (#384) cap exempt-only PRs (prSize.maxExemptOnlyLines, default 400)
 #   plus: additive config, root tracking files, gh run from --project, and a
-#   truncated gh file list exits 2.
+#   a paginated (>100 files) PR file list, and a file list that does not match
+#   changedFiles (or a failed gh api call) exits 2 (#920).
 #
 # Hermetic: temp git repos with a local bare origin, a gh shim on PATH that
-# emits the real `--json files,changedFiles` object, no network. bash 3.2 safe.
+# answers `pr view --json changedFiles` and the paginated
+# `api --paginate repos/<R>/pulls/<NN>/files` call, no network. bash 3.2 safe.
 #
 # Run:  hooks/tests/pr-size-check-fail-closed.test.sh
 # Exit: 0 = all assertions pass, 1 = at least one failed.
@@ -44,33 +46,50 @@ counted_line() { printf '%s\n' "$OUT" | grep '^Counted:' || true; }
 exempt_line()  { printf '%s\n' "$OUT" | grep '^Exempt:' || true; }
 
 # ---------- gh shim ----------
-# GH_MODE=fail -> exit 1; otherwise cat $GH_PAYLOAD. Logs its physical cwd.
+# GH_MODE=fail -> every call exits 1; GH_API_MODE=fail -> only `gh api` fails.
+# `pr view` cats $GH_PAYLOAD; `api` cats $GH_FILES (the post-`--jq` TSV lines,
+# as `gh api --paginate --jq` emits them across pages). Every call's argv is
+# appended to $GH_ARGS_LOG; the physical cwd goes to $GH_CWD_LOG.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" <<'SHIMEOF'
 #!/usr/bin/env bash
 pwd -P > "$GH_CWD_LOG"
+printf '%s\n' "$*" >> "$GH_ARGS_LOG"
 if [ "${GH_MODE:-ok}" = "fail" ]; then
   echo "gh: simulated failure" >&2
   exit 1
 fi
-cat "$GH_PAYLOAD"
+case "$1" in
+  api)
+    if [ "${GH_API_MODE:-ok}" = "fail" ]; then
+      echo "gh: simulated api failure" >&2
+      exit 1
+    fi
+    cat "$GH_FILES"
+    ;;
+  *) cat "$GH_PAYLOAD" ;;
+esac
 SHIMEOF
 chmod +x "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
 export GH_CWD_LOG="$TMP/gh.cwd"
+export GH_ARGS_LOG="$TMP/gh.args"
 export GH_PAYLOAD="$TMP/payload.json"
+export GH_FILES="$TMP/files.tsv"
 export GH_MODE=ok
+export GH_API_MODE=ok
+: > "$GH_ARGS_LOG"
 
 # pr_payload <changedFiles> <path:add:del>...
 pr_payload() {
-  local changed="$1" arr="" sep="" spec p a d
+  local changed="$1" spec p a d
   shift
+  : > "$GH_FILES"
   for spec in "$@"; do
     IFS=: read -r p a d <<<"$spec"
-    arr="${arr}${sep}{\"path\":\"${p}\",\"additions\":${a},\"deletions\":${d}}"
-    sep=","
+    printf '%s\t%s\t%s\n' "$a" "$d" "$p" >> "$GH_FILES"
   done
-  printf '{"files":[%s],"changedFiles":%s}\n' "$arr" "$changed" > "$GH_PAYLOAD"
+  printf '{"changedFiles":%s}\n' "$changed" > "$GH_PAYLOAD"
 }
 
 # ---------- repo helpers ----------
@@ -142,6 +161,12 @@ GH_MODE=fail run "$OTHER" --pr 7 --project "$R"
 assert_eq "failing gh pr view exits 2" 2 "$RC"
 assert_contains "failing gh pr view names the PR" "$ERR" "gh pr view 7"
 assert_never_ok "failing gh"
+
+pr_payload 1 "src/a.ts:5:0"
+GH_API_MODE=fail run "$OTHER" --pr 7 --project "$R"
+assert_eq "failing gh api exits 2" 2 "$RC"
+assert_contains "failing gh api names the PR" "$ERR" "gh api pulls/7/files failed"
+assert_never_ok "failing gh api"
 
 printf 'this is not json\n' > "$GH_PAYLOAD"
 run "$OTHER" --pr 8 --project "$R"
@@ -360,9 +385,69 @@ assert_eq "--pr without --repo: gh ran from --project" "$(cd "$R" && pwd -P)" "$
 
 pr_payload 5 "src/a.ts:5:0" "src/b.ts:5:0"
 run "$OTHER" --pr 5 --project "$R"
-assert_eq "truncated file list exits 2" 2 "$RC"
-assert_contains "truncated file list message" "$ERR" "size cannot be evaluated"
-assert_never_ok "truncated file list"
+assert_eq "listed < changedFiles exits 2" 2 "$RC"
+assert_contains "listed < changedFiles message" "$ERR" "size cannot be evaluated"
+assert_never_ok "listed < changedFiles"
+
+pr_payload 1 "src/a.ts:5:0" "src/b.ts:5:0"
+run "$OTHER" --pr 5 --project "$R"
+assert_eq "listed > changedFiles exits 2" 2 "$RC"
+assert_contains "listed > changedFiles message" "$ERR" "size cannot be evaluated"
+assert_never_ok "listed > changedFiles"
+
+# =============================================================================
+echo "Paginated PR file list, more than 100 files (#920)"
+mkrepo
+# 150 files: 100 counted (src/fNNN.ts, 2 add + 1 del) and 50 exempt
+# (tests/**, 3 add + 0 del). Emitted in pages of 100 + 50 like --paginate --jq.
+specs=()
+i=1
+while [ "$i" -le 100 ]; do specs+=("src/f$i.ts:2:1"); i=$((i + 1)); done
+i=1
+while [ "$i" -le 50 ]; do specs+=("tests/t$i.ts:3:0"); i=$((i + 1)); done
+pr_payload 150 "${specs[@]}"
+write_cfg '{"prSize":{"maxLines":300,"maxFiles":200,"exempt":["tests/**"]}}'
+: > "$GH_ARGS_LOG"
+run "$OTHER" --pr 12 --project "$R"
+assert_eq "150-file PR under limits: exit 0" 0 "$RC"
+assert_eq "150-file PR: counted totals" "Counted:     300 line(s) across 100 file(s)" "$(counted_line)"
+assert_eq "150-file PR: exempt totals" "Exempt:      150 line(s) across 50 file(s)" "$(exempt_line)"
+assert_contains "150-file PR: OK verdict" "$OUT" "Verdict:     OK"
+
+write_cfg '{"prSize":{"maxLines":299,"maxFiles":99,"exempt":["tests/**"]}}'
+run "$OTHER" --pr 12 --project "$R"
+assert_eq "150-file PR over both limits: exit 1" 1 "$RC"
+assert_eq "150-file PR over limits: same counted totals" "Counted:     300 line(s) across 100 file(s)" "$(counted_line)"
+assert_contains "150-file PR over limits: OVERSIZE" "$OUT" "Verdict:     OVERSIZE"
+
+# 3000-file REST cap: changedFiles 3001, API lists 3000.
+specs=()
+i=1
+while [ "$i" -le 3000 ]; do specs+=("src/g$i.ts:1:0"); i=$((i + 1)); done
+pr_payload 3001 "${specs[@]}"
+run "$OTHER" --pr 13 --project "$R"
+assert_eq "3000 listed vs 3001 changed exits 2" 2 "$RC"
+assert_contains "3000 listed vs 3001 changed message" "$ERR" "size cannot be evaluated"
+assert_never_ok "3000 listed vs 3001 changed"
+
+echo "gh api call shape (#920)"
+pr_payload 1 "src/a.ts:5:0"
+: > "$GH_ARGS_LOG"
+run "$OTHER" --pr 21 --repo acme/widgets --project "$R"
+assert_eq "--repo: exit 0" 0 "$RC"
+args="$(cat "$GH_ARGS_LOG")"
+assert_contains "--repo: pr view carries --repo" "$args" "pr view 21 --repo acme/widgets --json changedFiles"
+assert_contains "--repo: api path uses the given repo" "$args" "api --paginate repos/acme/widgets/pulls/21/files?per_page=100"
+assert_not_contains "--repo: no placeholder repo" "$args" "{owner}"
+
+: > "$GH_ARGS_LOG"
+run "$OTHER" --pr 22 --project "$R"
+args="$(cat "$GH_ARGS_LOG")"
+assert_contains "no --repo: api path uses {owner}/{repo}" "$args" "api --paginate repos/{owner}/{repo}/pulls/22/files?per_page=100"
+assert_not_contains "no --repo: pr view has no --repo" "$args" "--repo"
+assert_not_contains "no -X flag reaches gh" "$args" " -X"
+assert_not_contains "no --method flag reaches gh" "$args" "--method"
+assert_not_contains "no -f/-F field flag reaches gh" "$args" " -f"
 
 echo ""
 if [ "$fails" -eq 0 ]; then

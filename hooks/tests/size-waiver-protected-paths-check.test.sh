@@ -35,6 +35,7 @@ case "$1 $2" in
       *) exit 1 ;;
     esac ;;
   "pr view") [ -f "$FIX/prfail" ] && exit 1; cat "$FIX/pr.json" ;;
+  "api --paginate") [ -f "$FIX/filesfail" ] && exit 1; printf '%s\n' "$*" >> "$FIX/files.args"; jq -r '.files[]?.path' "$FIX/pr.json" ;;
   api\ repos/*/collaborators/*/permission) cat "$FIX/perm.alice" ;;
   api\ repos/*/pulls/*) [ -f "$FIX/pkgfail" ] && exit 1; printf 'basesha\theadsha\n' ;;
   api\ repos/*/compare/*) echo mbsha ;;
@@ -173,6 +174,27 @@ run "${SEL[@]}"
 [ "$RC" = 2 ] && [ -z "$OUT" ] && pass "incomplete file list -> exit 2" || fail "incomplete files — got '$OUT' rc=$RC"
 prj pnpm-lock.yaml scripts/release.sh
 expect "back to normal" "$V" 0 "${SEL[@]}"
+
+echo "== more than 100 files (#920) =="
+many() { # many <n> <path>...: PR whose file list is n filler files plus these paths (list past gh's 100-entry cap)
+  local n="$1" i=1; shift
+  { while [ "$i" -le "$n" ]; do printf 'src/filler%s.js\n' "$i"; i=$((i + 1)); done; printf '%s\n' "$@"; } > "$FIX/many.txt"
+  # shellcheck disable=SC2046
+  prj $(cat "$FIX/many.txt")
+}
+many 120 pnpm-lock.yaml scripts/release.sh
+rm -f "$FIX/files.args"
+expect "120-file PR (held paths past entry 100) -> valid via selector" "$V" 0 "${SEL[@]}"
+[ "$(cat "$FIX/files.args")" = "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq .[].filename" ] \
+  && pass "files come from the paginated GET endpoint, no method flag" || fail "files argv: $(cat "$FIX/files.args")"
+jq '.changedFiles=123' "$FIX/pr.json" > "$FIX/p2" && mv "$FIX/p2" "$FIX/pr.json"
+run "${SEL[@]}"
+[ "$RC" = 2 ] && [ -z "$OUT" ] && pass "122 listed of 123 changed -> exit 2" || fail "incomplete 122/123 — got '$OUT' rc=$RC"
+many 120 pnpm-lock.yaml scripts/release.sh; touch "$FIX/filesfail"
+run "${SEL[@]}"
+[ "$RC" = 2 ] && [ -z "$OUT" ] && pass "gh api files failure -> exit 2" || fail "files api failure — got '$OUT' rc=$RC"
+rm -f "$FIX/filesfail"
+prj pnpm-lock.yaml scripts/release.sh
 
 echo "== missing library =="
 mkdir -p "$TMP/iso/scripts"; cp "$HELPER" "$TMP/iso/scripts/atelier-size-waiver"

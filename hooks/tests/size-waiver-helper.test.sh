@@ -5,7 +5,8 @@
 # Hermetic: `gh` is a PATH shim serving fixtures from $FIX:
 #   - `gh api user` returns the login in $FIX/login.author or $FIX/login.reviewer, chosen by
 #     GH_CONFIG_DIR (…/gh/author vs …/gh/reviewer); $FIX/loginfail makes it fail.
-#   - `gh pr view` returns $FIX/pr.json.
+#   - `gh pr view` returns $FIX/pr.json; `gh api --paginate repos/<r>/pulls/<NN>/files...` emits
+#     $FIX/files.tsv (the post-`--jq` lines `additions<TAB>deletions<TAB>filename`).
 #   - `gh api repos/<r>/collaborators/<login>/permission` returns $FIX/perm.<login> (JSON);
 #     $FIX/perm404.<login> -> "HTTP 404" on stderr + exit 1; no file -> generic failure (HTTP 500).
 #   - $FIX/fail makes every gh call fail.
@@ -36,6 +37,7 @@ case "$1 $2" in
       *) exit 1 ;;
     esac ;;
   "pr view") cat "$FIX/pr.json" ;;
+  "api --paginate") cat "$FIX/files.tsv" ;;
   api\ repos/*/collaborators/*/permission)
     login="${2#repos/*/collaborators/}"; login="${login%/permission}"
     if [ -f "$FIX/perm404.$login" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
@@ -465,6 +467,24 @@ run --question o/r 7 --project "$P" --lang en
 [ "$RC" = 0 ] && [ "$OUT" = "$(swr_question o/r 7 "$H" 450 15 en)" ] && pass "--question --lang en stays English" || fail "--question --lang en rc=$RC"
 run --question o/r 7 --project "$P" --lang fr
 [ "$RC" = 2 ] && pass "--question --lang fr -> exit 2" || fail "--question --lang fr rc=$RC"
+
+# #920: a 101-file PR (past gh's 100-entry `--json files` cap) must still get the size selector.
+# Run the REAL atelier-pr-size-check against the paginated-files shim: 101 files x 3 lines each.
+cp "$TMP/bin/atelier-pr-size-check" "$TMP/size-shim.bak"
+printf '#!/usr/bin/env bash\nexec bash "%s/scripts/atelier-pr-size-check" "$@"\n' "$ROOT" > "$TMP/bin/atelier-pr-size-check"
+setup author "[]"
+jq '.changedFiles=101' "$FIX/pr.json" > "$FIX/p2" && mv "$FIX/p2" "$FIX/pr.json"
+i=1; : > "$FIX/files.tsv"
+while [ "$i" -le 101 ]; do printf '2\t1\tsrc/f%s.ts\n' "$i" >> "$FIX/files.tsv"; i=$((i + 1)); done
+run --question o/r 7 --project "$P"
+if [ "$RC" = 0 ] && [ "$OUT" = "$(swr_question o/r 7 "$H" 303 101 en)" ]; then
+  pass "--question on a 101-file PR -> size selector payload (303L/101F), exit 0"
+else fail "--question 101 files — got '$OUT' rc=$RC"; fi
+jq '.changedFiles=102' "$FIX/pr.json" > "$FIX/p2" && mv "$FIX/p2" "$FIX/pr.json"
+run --question o/r 7 --project "$P"
+if [ "$RC" = 2 ] && [ -z "$OUT" ]; then pass "--question with 101 listed of 102 changed -> exit 2, no payload"; else fail "--question incomplete list — got '$OUT' rc=$RC"; fi
+cp "$TMP/size-shim.bak" "$TMP/bin/atelier-pr-size-check"; chmod +x "$TMP/bin/atelier-pr-size-check"
+size 1 450 15; setup author "[]"
 size 0 50 3
 run --question o/r 7 --project "$P"
 if [ "$RC" = 1 ] && [ "$OUT" = "question=none (within size budget)" ]; then pass "--question within budget -> question=none, exit 1"; else fail "--question within budget — got '$OUT' rc=$RC"; fi
