@@ -7,7 +7,8 @@
 # Two evaluation modes:
 #   --branch <name>   compare <name>...<base> locally (no network).
 #                     Use this from pr-author / pr-flow BEFORE pushing.
-#   --pr <NN>         fetch the PR's file list via `gh pr view`.
+#   --pr <NN>         fetch the PR's file list via the paginated REST
+#                     `pulls/<NN>/files` endpoint (no 100-file cap).
 #                     Use this from reviewer / auto-merge AFTER the PR exists.
 #
 # The script is the executable form of PLAN.md §6's "PR size" guardrail.
@@ -32,7 +33,8 @@
 #   1  oversize (BOTH limits exceeded post-exemptions, or an exempt-only
 #      PR above prSize.maxExemptOnlyLines)
 #   2  error (missing deps, bad args, unreachable ref or PR, failed diff,
-#      truncated gh file list, malformed .atelier.json). Never reports OK
+#      gh file list not matching changedFiles (incl. REST's 3000-file cap),
+#      failed gh api call, malformed .atelier.json). Never reports OK
 #      after a failure.
 
 set -euo pipefail
@@ -275,16 +277,21 @@ else
   # "${arr[@]+"${arr[@]}"}" idiom expands to nothing when the array is
   # empty/unset, and to the quoted elements otherwise — portable to 3.2+.
   # Run from the project so gh resolves the repo from it when --repo is absent.
-  pr_json="$(cd "$PROJECT" && gh pr view "$PR" "${repo_flag[@]+"${repo_flag[@]}"}" --json files,changedFiles)" \
+  # `gh pr view --json files` caps at 100 entries, so the file list comes from
+  # the paginated REST endpoint (GET only) and is cross-checked against changedFiles.
+  pr_json="$(cd "$PROJECT" && gh pr view "$PR" "${repo_flag[@]+"${repo_flag[@]}"}" --json changedFiles)" \
     || die "gh pr view $PR failed; check 'gh auth status' and that the PR/repo exist"
-  jq -e '(.files|type=="array") and (.changedFiles|type=="number")' <<<"$pr_json" >/dev/null 2>&1 \
-    || die "gh pr view $PR returned an unexpected payload (no files/changedFiles); check 'gh auth status'"
+  jq -e '(.changedFiles|type=="number")' <<<"$pr_json" >/dev/null 2>&1 \
+    || die "gh pr view $PR returned an unexpected payload (no changedFiles); check 'gh auth status'"
   pr_changed="$(jq -r '.changedFiles' <<<"$pr_json")"
-  pr_listed="$(jq -r '.files|length' <<<"$pr_json")"
-  [ "$pr_changed" -le "$pr_listed" ] \
+  api_repo="{owner}/{repo}"
+  [ -n "$REPO" ] && api_repo="$REPO"
+  diff_tsv="$(cd "$PROJECT" && gh api --paginate "repos/${api_repo}/pulls/${PR}/files?per_page=100" \
+    --jq '.[] | [.additions, .deletions, .filename] | @tsv')" \
+    || die "gh api pulls/$PR/files failed; check 'gh auth status' and that the PR/repo exist"
+  pr_listed="$(printf '%s\n' "$diff_tsv" | grep -c . || true)"
+  [ "$pr_changed" -eq "$pr_listed" ] \
     || die "PR #$PR has $pr_changed files but gh returned $pr_listed; size cannot be evaluated"
-  diff_tsv="$(jq -r '.files[] | [.additions, .deletions, .path] | @tsv' <<<"$pr_json")" \
-    || die "could not parse the file list of PR #$PR"
 fi
 
 # ---------- evaluate ----------

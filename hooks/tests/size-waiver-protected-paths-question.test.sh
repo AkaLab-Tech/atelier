@@ -36,6 +36,7 @@ case "$1 $2" in
       *) exit 1 ;;
     esac ;;
   "pr view") [ -f "$FIX/prfail" ] && exit 1; cat "$FIX/pr.json" ;;
+  "api --paginate") [ -f "$FIX/filesfail" ] && exit 1; printf '%s\n' "$*" >> "$FIX/files.args"; jq -r '.files[]?.path' "$FIX/pr.json" ;;
   api\ repos/*/pulls/*) [ -f "$FIX/pkgfail" ] && exit 1; printf 'basesha\theadsha\n' ;;
   api\ repos/*/compare/*) echo mbsha ;;
   api\ repos/*/contents/package.json*)
@@ -229,6 +230,29 @@ run --question --kind protected-paths o/r 7 --project "$P"
 [ "$RC" = 2 ] && [ -z "$OUT" ] && pass "PR without head sha -> exit 2" || fail "no head — got '$OUT' rc=$RC"
 run --question --kind bogus o/r 7 --project "$P"
 [ "$RC" = 2 ] && pass "unknown kind -> exit 2" || fail "unknown kind rc=$RC"
+
+echo "== more than 100 files (#920) =="
+many() { # many <n> <path>...: PR whose file list is n filler files plus these paths (list past gh's 100-entry cap)
+  local n="$1" i=1; shift
+  { while [ "$i" -le "$n" ]; do printf 'src/filler%s.js\n' "$i"; i=$((i + 1)); done; printf '%s\n' "$@"; } > "$FIX/many.txt"
+  # shellcheck disable=SC2046
+  prj $(cat "$FIX/many.txt")
+}
+risk high scripts/release.sh
+many 120 pnpm-lock.yaml scripts/release.sh
+rm -f "$FIX/files.args"
+run --question --kind protected-paths o/r 7 --project "$P"
+[ "$RC" = 0 ] && [ "$OUT" = "$(ppr_question o/r 7 "$H" en pnpm-lock.yaml scripts/release.sh)" ] \
+  && pass "120-file PR: held paths past entry 100 reach the question payload" || fail "120 files — got '$OUT' rc=$RC"
+[ "$(cat "$FIX/files.args")" = "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq .[].filename" ] \
+  && pass "files come from the paginated GET endpoint, no method flag" || fail "files argv: $(cat "$FIX/files.args")"
+jq '.changedFiles=123' "$FIX/pr.json" > "$FIX/p2" && mv "$FIX/p2" "$FIX/pr.json"
+run --question --kind protected-paths o/r 7 --project "$P"
+[ "$RC" = 2 ] && [ -z "$OUT" ] && pass "122 listed of 123 changed -> exit 2" || fail "incomplete 122/123 — got '$OUT' rc=$RC"
+many 120 pnpm-lock.yaml; touch "$FIX/filesfail"
+run --question --kind protected-paths o/r 7 --project "$P"
+[ "$RC" = 2 ] && [ -z "$OUT" ] && pass "gh api files failure -> exit 2" || fail "files api failure — got '$OUT' rc=$RC"
+rm -f "$FIX/filesfail"
 
 echo "== missing library =="
 mkdir -p "$TMP/iso/scripts"; cp "$HELPER" "$TMP/iso/scripts/atelier-size-waiver"

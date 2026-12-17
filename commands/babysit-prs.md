@@ -125,8 +125,8 @@ Using `statusCheckRollup` from step 3's JSON (no additional query needed):
 **Guardrail 4 — forbidden files.**
 
 ```bash
-gh pr view <NN> --repo <owner/repo> --json files \
-  --jq '[.files[].path | select(
+gh api --paginate "repos/<owner>/<repo>/pulls/<NN>/files?per_page=100" \
+  --jq '[.[].filename | select(
     test("^package\\.json$") or
     test("^pnpm-lock\\.yaml$") or test("^package-lock\\.json$") or test("^yarn\\.lock$") or
     test("^Dockerfile$") or test("^Dockerfile\\.") or test(".*Dockerfile$") or
@@ -134,6 +134,8 @@ gh pr view <NN> --repo <owner/repo> --json files \
     test("^\\.github/workflows/")
   )] | join(", ")'
 ```
+
+`gh pr view --json files` caps at 100 entries, hence the paginated REST read (one joined string per page; concatenate non-empty ones). Cross-check the listed count against `gh pr view <NN> --repo <owner/repo> --json changedFiles --jq .changedFiles` and hold the PR on mismatch.
 
 If `package.json` is in the list, run `atelier-size-waiver --package-json-version-only <owner/repo> <NN>`: `package-json=version-only` (exit 0) removes it from the list (only the top-level `"version"` changed); `package-json=changed` or any error (including a parse error) keeps it. Lockfile, Dockerfile, compose and workflow changes are never exempt.
 

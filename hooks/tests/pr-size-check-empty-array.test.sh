@@ -38,8 +38,8 @@ fail() { printf '  FAIL: %s\n' "$1"; fails=$((fails + 1)); }
 command -v jq >/dev/null 2>&1 || { echo "  SKIP: jq not on PATH"; exit 0; }
 
 # --- gh shim -----------------------------------------------------------------
-# Intercepts `gh pr view <NN> [--repo ...] --json files,changedFiles` and
-# emits a fixture JSON object.  The shim ignores --repo so both the
+# Intercepts `gh pr view <NN> [--repo ...] --json changedFiles` and
+# `gh api --paginate repos/<R>/pulls/<NN>/files...` and emits fixtures.  The shim ignores --repo so both the
 # no-repo and with-repo invocations return the same fixture.
 #
 # Fixture: two non-exempt source files with real additions+deletions.
@@ -56,9 +56,12 @@ command -v jq >/dev/null 2>&1 || { echo "  SKIP: jq not on PATH"; exit 0; }
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" <<'SHIMEOF'
 #!/usr/bin/env bash
-# Minimal gh shim: respond to `gh pr view <NN> [flags...] --json files,changedFiles`
-# with the real object shape: {"files":[{path,additions,deletions}],"changedFiles":N}.
-printf '{"files":[{"path":"scripts/atelier-pr-size-check","additions":30,"deletions":8},{"path":"hooks/safe-commit.sh","additions":15,"deletions":4}],"changedFiles":2}\n'
+# Minimal gh shim: `gh pr view ... --json changedFiles` -> {"changedFiles":N};
+# `gh api --paginate ... --jq` -> the post-jq TSV (additions, deletions, filename).
+case "$1" in
+  api) printf '30\t8\tscripts/atelier-pr-size-check\n15\t4\thooks/safe-commit.sh\n' ;;
+  *) printf '{"changedFiles":2}\n' ;;
+esac
 SHIMEOF
 chmod +x "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
